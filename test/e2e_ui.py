@@ -37,6 +37,10 @@ def free_port():
 
 
 def main():
+    try:
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
     run_root = Path(tempfile.mkdtemp(prefix='dst-ui-e2e-'))
     bin_dir = run_root / 'bin'
     bin_dir.mkdir()
@@ -155,6 +159,49 @@ def main():
             assert page.locator('.dst-title').inner_text() == '对话迁移'
             page.wait_for_function("Array.from(document.querySelectorAll('label.dst-item')).some(el => el.textContent.includes('迁移测试主对话'))", timeout=20000)
             page.screenshot(path=str(ART_DIR / 'ui-01-export-panel.png'))
+
+            # 1b) One-click whole workspace: pick wsA -> all its sessions auto-checked, workspace files auto-attached
+            wsA_path = seed['value']['wsA']
+            page.wait_for_function("document.querySelector('select[aria-label=\"选择工作区\"]') && document.querySelectorAll('select[aria-label=\"选择工作区\"] option').length > 2", timeout=20000)
+            page.locator('select[aria-label="选择工作区"]').select_option(value=wsA_path)
+            page.wait_for_function("document.querySelector('button.dst-btn-pri') && document.querySelector('button.dst-btn-pri').textContent.includes('打包整个工作区并下载')", timeout=10000)
+            btn_text = page.locator('button.dst-btn-pri').inner_text()
+            checked_rows = page.locator('label.dst-item input[type=checkbox]:checked').count()
+            print('[ui-e2e] workspace picked:', wsA_path, '| auto-checked rows:', checked_rows, '| button:', btn_text, flush=True)
+            assert '打包整个工作区并下载 (1)' in btn_text, btn_text
+            assert checked_rows == 1, checked_rows
+            ws_files_chk = page.locator('label').filter(has_text='附带工作区文件').locator('input[type=checkbox]')
+            assert ws_files_chk.is_checked(), 'workspace files should be auto-attached'
+            page.screenshot(path=str(ART_DIR / 'ui-01b-workspace-picked.png'))
+            with page.expect_download(timeout=60000) as dl_ws_info:
+                page.locator('button.dst-btn-pri').click()
+            dl_ws = dl_ws_info.value
+            ws_zip = run_root / 'from-ui-workspace.zip'
+            dl_ws.save_as(str(ws_zip))
+            page.wait_for_selector('.dst-ok', timeout=20000)
+            print('[ui-e2e] workspace package download OK:', dl_ws.suggested_filename, ws_zip.stat().st_size, 'bytes', flush=True)
+            assert '工作区迁移包' in dl_ws.suggested_filename, dl_ws.suggested_filename
+            page.screenshot(path=str(ART_DIR / 'ui-01c-workspace-exported.png'))
+            req = urllib.request.Request(base + '/session-transfer/api/inspect', data=ws_zip.read_bytes(),
+                                         headers={'Content-Type': 'application/zip', 'Origin': base}, method='POST')
+            with opener.open(req, timeout=60) as r:
+                ws_insp = json.loads(r.read().decode('utf-8'))
+            assert ws_insp.get('ok'), ws_insp
+            ws_info = ws_insp['value']['info']
+            assert ws_info.get('mode') == 'workspace', ws_info.get('mode')
+            assert len(ws_info.get('sessions') or []) == 1, len(ws_info.get('sessions') or [])
+            assert ws_info.get('workspaceFileCount', 0) >= 1, ws_info.get('workspaceFileCount')
+            print('[ui-e2e] workspace package inspect OK: mode=workspace sessions=%d files=%d' % (len(ws_info['sessions']), ws_info['workspaceFileCount']), flush=True)
+
+            # Reload the panel to reset the workspace pick; the plain multi-select flow below starts clean
+            page.reload(wait_until='domcontentloaded')
+            page.wait_for_load_state('networkidle', timeout=60000)
+            page.wait_for_timeout(2000)
+            dismiss_dialogs()
+            open_transfer_from_sidebar()
+            page.wait_for_selector('.dst-title', timeout=15000)
+            page.wait_for_function("Array.from(document.querySelectorAll('label.dst-item')).some(el => el.textContent.includes('迁移测试主对话'))", timeout=20000)
+            page.wait_for_timeout(500)
 
             # 2) Select and export -> download
             row = page.locator('label.dst-item').filter(has_text='迁移测试主对话').first
