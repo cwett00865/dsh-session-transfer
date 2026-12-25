@@ -1,0 +1,606 @@
+// dsh-session-transfer — browser half (no JSX, no build step required)
+window.__ModuleLoader__.load({
+  id: 'dsh-session-transfer',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+
+    const API = '/session-transfer/api';
+    const PAGE_ID = 'session-transfer';
+    const css = `
+.dst-wrap{box-sizing:border-box;padding:28px 32px;max-width:980px;margin:0 auto;color:var(--dsw-alias-label-primary,#e6e6e6);font-size:13px;line-height:1.6;font-family:inherit;}
+.dst-title{font-size:20px;font-weight:600;margin:0 0 6px;}
+.dst-sub{color:var(--dsw-alias-label-secondary,#999);margin:0 0 20px;font-size:13px;}
+.dst-card{background:var(--dsw-alias-bg-layer-1,#f6f6f7);border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.09));border-radius:12px;padding:18px 20px;margin-bottom:16px;}
+.dst-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.dst-grow{flex:1;min-width:0;}
+.dst-muted{color:var(--dsw-alias-label-secondary,#999);font-size:12px;}
+.dst-mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;word-break:break-all;}
+.dst-input{box-sizing:border-box;width:100%;padding:8px 11px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.14));background:var(--dsw-alias-bg-layer-2,#f3f4f6);color:inherit;font-size:13px;outline:none;}
+.dst-input:focus{border-color:var(--dsw-alias-brand-primary,#4f8cff);}
+.dst-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 14px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.16));background:var(--dsw-alias-bg-layer-2,#f0f0f2);color:inherit;cursor:pointer;font-size:12.5px;font-weight:500;transition:opacity .15s,background .15s;white-space:nowrap;}
+.dst-btn:hover:not(:disabled){opacity:.88;}
+.dst-btn:disabled{opacity:.45;cursor:not-allowed;}
+.dst-btn-pri{background:var(--dsw-alias-brand-primary,#4f8cff);border-color:transparent;color:var(--dsw-alias-bg-base,#fff);}
+.dst-btn-sm{padding:4px 10px;font-size:12px;border-radius:6px;}
+.dst-hdr-btn{display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:6px;border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.12));background:transparent;color:var(--dsw-alias-label-secondary,#bbb);font-size:12px;cursor:pointer;white-space:nowrap;}
+.dst-hdr-btn:hover{background:rgba(128,128,128,.12);color:inherit;}
+.dst-tabs{display:flex;gap:6px;margin-bottom:18px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.09));padding-bottom:10px;}
+.dst-tab{padding:6px 14px;border-radius:8px;border:none;background:transparent;color:var(--dsw-alias-label-secondary,#999);cursor:pointer;font-size:13px;}
+.dst-tab-on{background:var(--dsw-alias-bg-layer-2,#f0f0f2);color:inherit;font-weight:600;}
+.dst-list{max-height:300px;overflow-y:auto;border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.09));border-radius:10px;}
+.dst-item{display:flex;align-items:flex-start;gap:10px;padding:9px 12px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.06));cursor:pointer;}
+.dst-item:last-child{border-bottom:none;}
+.dst-item:hover{background:rgba(128,128,128,.07);}
+.dst-check{width:15px;height:15px;margin:3px 0 0;accent-color:var(--dsw-alias-brand-primary,#4f8cff);flex-shrink:0;}
+.dst-err{color:var(--dsw-alias-state-error-primary,#d4380d);background:var(--dsw-alias-bg-layer-2,rgba(255,77,79,.08));border:1px solid var(--dsw-alias-border-l1,rgba(255,77,79,.35));padding:9px 12px;border-radius:8px;margin-top:10px;font-size:12.5px;}
+.dst-ok{color:var(--dsw-alias-state-success-primary,#2b7a2b);background:var(--dsw-alias-bg-layer-2,rgba(82,196,26,.08));border:1px solid var(--dsw-alias-border-l1,rgba(82,196,26,.35));padding:10px 12px;border-radius:8px;margin-top:10px;font-size:12.5px;}
+.dst-drop{border:1.5px dashed var(--dsw-alias-border-l2,rgba(255,255,255,.22));border-radius:12px;padding:24px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s;}
+.dst-drop:hover,.dst-drop-over{border-color:var(--dsw-alias-brand-primary,#4f8cff);background:rgba(79,140,255,.06);}
+.dst-overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);backdrop-filter:blur(2px);z-index:1000;display:flex;align-items:center;justify-content:center;padding:24px;}
+.dst-modal{width:min(860px,96vw);max-height:88vh;background:var(--dsw-alias-bg-overlay,#ffffff);border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.14));border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden;}
+.dst-modal-head{display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.09));}
+.dst-modal-body{padding:18px 20px;overflow-y:auto;flex:1;}
+.dst-tag{display:inline-block;padding:1px 7px;border-radius:5px;background:rgba(128,128,128,.15);font-size:11px;color:var(--dsw-alias-label-secondary,#bbb);}
+.dst-menu-item{display:flex;align-items:center;width:100%;text-align:left;padding:7px 12px;border:none;background:transparent;color:inherit;font-size:12.5px;cursor:pointer;}
+.dst-menu-item:hover{background:rgba(128,128,128,.12);}
+`;
+
+    async function apiJson(action, body) {
+      const isBin = body instanceof ArrayBuffer || ArrayBuffer.isView(body) || body instanceof Blob;
+      const res = await fetch(`${API}/${action}`, {
+        method: 'POST',
+        headers: isBin ? { 'Content-Type': 'application/zip' } : { 'Content-Type': 'application/json' },
+        body: isBin ? body : JSON.stringify(body || {}),
+        credentials: 'same-origin',
+      });
+      const data = await res.json().catch(() => null);
+      if (!data) throw new Error(`请求失败 (HTTP ${res.status})`);
+      if (!res.ok && data.ok === undefined) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function fmtBytes(n) {
+      if (!n) return '0 B';
+      const u = ['B', 'KB', 'MB', 'GB'];
+      let i = 0, v = n;
+      while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+      return `${v.toFixed(i ? 1 : 0)} ${u[i]}`;
+    }
+    function fmtTime(ts) {
+      if (!ts) return '';
+      const d = new Date(ts);
+      return isNaN(d.getTime()) ? '' : d.toLocaleString('zh-CN', { hour12: false });
+    }
+
+    // ---------- shared modal state ----------
+    let modalState = { open: false, initialIds: [], autoClose: false };
+    const modalListeners = new Set();
+    const modalStore = {
+      getSnapshot: () => modalState,
+      subscribe(fn) { modalListeners.add(fn); return () => modalListeners.delete(fn); },
+      show(opts = {}) {
+        modalState = { open: true, initialIds: opts.sessionIds || [], autoClose: false };
+        modalListeners.forEach((f) => f());
+      },
+      close() {
+        modalState = { ...modalState, open: false };
+        modalListeners.forEach((f) => f());
+      },
+    };
+
+    function useModal() {
+      return React.useSyncExternalStore(modalStore.subscribe, modalStore.getSnapshot, modalStore.getSnapshot);
+    }
+
+    // ---------- Export panel ----------
+    function ExportPanel(props) {
+      const { ctx, initialIds, onDone, compact } = props;
+      const [sessions, setSessions] = React.useState([]);
+      const [loading, setLoading] = React.useState(false);
+      const [query, setQuery] = React.useState('');
+      const [selected, setSelected] = React.useState(() => new Set(initialIds || []));
+      const [showSubagents, setShowSubagents] = React.useState(false);
+      const [includeAttachments, setIncludeAttachments] = React.useState(true);
+      const [includeWorkspaceFiles, setIncludeWorkspaceFiles] = React.useState(false);
+      const [busy, setBusy] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const [result, setResult] = React.useState(null);
+
+      const load = React.useCallback(async () => {
+        setLoading(true); setError('');
+        try {
+          const res = await apiJson('sessions', {});
+          setSessions(res.value?.sessions || []);
+        } catch (e) { setError(e.message || String(e)); }
+        finally { setLoading(false); }
+      }, []);
+
+      React.useEffect(() => { load(); }, [load]);
+      React.useEffect(() => {
+        if (initialIds && initialIds.length) setSelected(new Set(initialIds));
+      }, [JSON.stringify(initialIds || [])]);
+
+      const isSub = (s) => (s.origin && s.origin !== 'rewind') || !!s.parentSession;
+      const visible = React.useMemo(() => {
+        const q = query.trim().toLowerCase();
+        return sessions.filter((s) => {
+          if (!showSubagents && isSub(s)) return false;
+          if (!q) return true;
+          return (s.title || '').toLowerCase().includes(q) || (s.cwd || '').toLowerCase().includes(q) || (s.id || '').toLowerCase().includes(q);
+        });
+      }, [sessions, query, showSubagents]);
+
+      const filteredIds = visible.map((s) => s.id);
+      const allChecked = filteredIds.length > 0 && filteredIds.every((id) => selected.has(id));
+
+      function toggle(id) {
+        setSelected((prev) => {
+          const next = new Set(prev);
+          if (next.has(id)) next.delete(id); else next.add(id);
+          return next;
+        });
+      }
+      function toggleAll() {
+        if (allChecked) {
+          setSelected((prev) => { const n = new Set(prev); filteredIds.forEach((id) => n.delete(id)); return n; });
+        } else {
+          setSelected((prev) => new Set([...prev, ...filteredIds]));
+        }
+      }
+
+      async function runExport() {
+        const ids = [...selected];
+        if (!ids.length) return;
+        setBusy(true); setError(''); setResult(null);
+        try {
+          const res = await apiJson('export', { sessionIds: ids, includeAttachments, includeWorkspaceFiles });
+          if (!res.ok) throw new Error(res.error || '导出失败');
+          const v = res.value || {};
+          const a = document.createElement('a');
+          a.href = v.downloadUrl;
+          a.download = v.downloadName || 'dsh-session-export.zip';
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => a.remove(), 1000);
+          setResult(v);
+          if (props.onExported) props.onExported(v);
+        } catch (e) { setError(e.message || String(e)); }
+        finally { setBusy(false); }
+      }
+
+      return h('div', null,
+        !compact && h('div', { className: 'dst-card' },
+          h('div', { className: 'dst-row', style: { justifyContent: 'space-between' } },
+            h('div', null,
+              h('strong', null, '1. 选择要导出的对话'),
+              h('div', { className: 'dst-muted' }, '可勾选一条或多条对话；对话中引用的图片与文件附件会自动收集打包。')
+            ),
+            h('button', { className: 'dst-btn dst-btn-sm', onClick: load, disabled: loading }, loading ? '刷新中…' : '刷新列表')
+          ),
+          h('div', { className: 'dst-row', style: { marginTop: 12 } },
+            h('div', { className: 'dst-grow' },
+              h('input', { className: 'dst-input', placeholder: '搜索标题、目录或 Session ID…', value: query, onChange: (e) => setQuery(e.target.value) })
+            ),
+            h('label', { className: 'dst-row dst-muted', style: { cursor: 'pointer' } },
+              h('input', { type: 'checkbox', className: 'dst-check', checked: showSubagents, onChange: (e) => setShowSubagents(e.target.checked) }),
+              '显示子代理会话'
+            )
+          ),
+          h('div', { className: 'dst-list', style: { marginTop: 10, maxHeight: compact ? 260 : 340 } },
+            h('div', { className: 'dst-item', style: { position: 'sticky', top: 0, background: 'var(--dsw-alias-bg-layer-2, rgba(128,128,128,.12))', alignItems: 'center' } },
+              h('input', { type: 'checkbox', className: 'dst-check', checked: allChecked, onChange: toggleAll }),
+              h('span', { className: 'dst-muted' }, allChecked ? `取消全选（已选 ${selected.size} 项）` : `全选当前筛选（共 ${filteredIds.length} 条，已选 ${selected.size}）`)
+            ),
+            visible.length === 0 && h('div', { className: 'dst-muted', style: { padding: 18, textAlign: 'center' } }, loading ? '正在加载…' : '没有匹配的会话'),
+            visible.map((s) => h('label', { key: s.id, className: 'dst-item', title: s.id },
+              h('input', { type: 'checkbox', className: 'dst-check', checked: selected.has(s.id), onChange: () => toggle(s.id) }),
+              h('div', { className: 'dst-grow' },
+                h('div', { className: 'dst-row', style: { gap: 6 } },
+                  h('span', { style: { fontWeight: 500 } }, s.title || s.id),
+                  isSub(s) && h('span', { className: 'dst-tag' }, '子代理'),
+                  s.live && h('span', { className: 'dst-tag' }, '活跃')
+                ),
+                h('div', { className: 'dst-muted dst-mono' }, s.cwd || '(无工作目录)')
+              ),
+              h('div', { className: 'dst-muted', style: { whiteSpace: 'nowrap', fontSize: 11 } }, fmtTime(s.createdAt))
+            ))
+          ),
+          h('div', { className: 'dst-row', style: { marginTop: 14, gap: 20 } },
+            h('label', { className: 'dst-row', style: { cursor: 'pointer', gap: 6 } },
+              h('input', { type: 'checkbox', className: 'dst-check', checked: includeAttachments, onChange: (e) => setIncludeAttachments(e.target.checked) }),
+              '打包图片与文件附件'
+            ),
+            h('label', { className: 'dst-row', style: { cursor: 'pointer', gap: 6 } },
+              h('input', { type: 'checkbox', className: 'dst-check', checked: includeWorkspaceFiles, onChange: (e) => setIncludeWorkspaceFiles(e.target.checked) }),
+              '附带工作区文件（较大，默认不勾选）'
+            )
+          )
+        ),
+
+        compact && h('div', { style: { marginBottom: 12 } },
+          h('div', { className: 'dst-muted', style: { marginBottom: 8 } }, `已选 ${selected.size} 个对话（可在「对话迁移」完整页面勾选更多）`),
+          h('div', { className: 'dst-list', style: { maxHeight: 170, marginBottom: 12 } },
+            visible.map((s) => h('label', { key: s.id, className: 'dst-item', title: s.id },
+              h('input', { type: 'checkbox', className: 'dst-check', checked: selected.has(s.id), onChange: () => toggle(s.id) }),
+              h('div', { className: 'dst-grow' },
+                h('div', { style: { fontWeight: 500 } }, s.title || s.id),
+                h('div', { className: 'dst-muted dst-mono' }, s.cwd || '')
+              )
+            ))
+          ),
+          h('div', { className: 'dst-row', style: { gap: 16, marginBottom: 8 } },
+            h('label', { className: 'dst-row', style: { cursor: 'pointer', gap: 6 } },
+              h('input', { type: 'checkbox', className: 'dst-check', checked: includeAttachments, onChange: (e) => setIncludeAttachments(e.target.checked) }),
+              '图片与附件'
+            ),
+            h('label', { className: 'dst-row', style: { cursor: 'pointer', gap: 6 } },
+              h('input', { type: 'checkbox', className: 'dst-check', checked: includeWorkspaceFiles, onChange: (e) => setIncludeWorkspaceFiles(e.target.checked) }),
+              '工作区文件'
+            )
+          )
+        ),
+
+        error && h('div', { className: 'dst-err' }, error),
+        result && h('div', { className: 'dst-ok' },
+          h('div', null, `✅ 已生成迁移包并开始下载：${result.downloadName}（${fmtBytes(result.sizeBytes)}）`),
+          h('div', { className: 'dst-muted', style: { marginTop: 4 } },
+            `包含 ${result.summary?.sessionCount ?? '?'} 条对话（${result.summary?.eventCount ?? '?'} 条事件）、${result.summary?.attachmentCount ?? 0} 个附件` +
+            (result.summary?.workspaceFileCount ? `、${result.summary.workspaceFileCount} 个工作区文件` : '')
+          ),
+          (result.summary?.skippedSessions || []).length > 0 && h('div', { className: 'dst-muted' },
+            `另有 ${result.summary.skippedSessions.length} 条关联会话未能一并导出（不影响已打包内容）`),
+          h('div', { className: 'dst-muted', style: { marginTop: 4 } }, '把下载得到的 .zip 发给另一台电脑，在「对话迁移 → 导入」里选择即可恢复。')
+        ),
+        h('div', { className: 'dst-row', style: { marginTop: 14, justifyContent: 'flex-end' } },
+          onDone && h('button', { className: 'dst-btn', onClick: onDone }, '关闭'),
+          h('button', { className: 'dst-btn dst-btn-pri', disabled: busy || selected.size === 0, onClick: runExport },
+            busy ? '正在打包…' : `打包并下载 (${selected.size})`
+          )
+        )
+      );
+    }
+
+    // ---------- Import panel ----------
+    function ImportPanel(props) {
+      const { ctx, onDone } = props;
+      const inputRef = React.useRef(null);
+      const [fileName, setFileName] = React.useState('');
+      const [inspectInfo, setInspectInfo] = React.useState(null);
+      const [uploadToken, setUploadToken] = React.useState('');
+      const [targetPath, setTargetPath] = React.useState('');
+      const [perCwd, setPerCwd] = React.useState({});
+      const [includeAttachments, setIncludeAttachments] = React.useState(true);
+      const [includeWorkspaceFiles, setIncludeWorkspaceFiles] = React.useState(true);
+      const [conflictPolicy, setConflictPolicy] = React.useState('rename');
+      const [busy, setBusy] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const [result, setResult] = React.useState(null);
+      const [dragOver, setDragOver] = React.useState(false);
+
+      async function handleFile(file) {
+        if (!file) return;
+        if (!/\.zip$/i.test(file.name)) { setError('请选择 .zip 格式的迁移包'); return; }
+        setBusy(true); setError(''); setResult(null);
+        try {
+          const buf = await file.arrayBuffer();
+          const res = await apiJson('inspect', buf);
+          if (!res.ok) throw new Error(res.error || '无法识别迁移包');
+          setFileName(file.name);
+          setInspectInfo(res.value.info);
+          setUploadToken(res.value.uploadToken);
+          if (!targetPath && res.value.info.sourceCwds?.length) {
+            setTargetPath(res.value.info.sourceCwds[0]);
+          }
+        } catch (e) { setError(e.message || String(e)); }
+        finally { setBusy(false); }
+      }
+
+      async function pickDir(setter) {
+        try {
+          const u = ctx.get('uiWorkspace');
+          if (u && typeof u.pickDirectory === 'function') {
+            const p = await u.pickDirectory();
+            if (p) setter(p);
+            return;
+          }
+        } catch {}
+        const manual = window.prompt('输入本机目标目录的完整路径：');
+        if (manual) setter(manual.trim());
+      }
+
+      async function runImport() {
+        if (!uploadToken || !targetPath.trim()) return;
+        setBusy(true); setError(''); setResult(null);
+        try {
+          const workspaceTargets = {};
+          for (const cwd of (inspectInfo?.sourceCwds || [])) {
+            const v = (perCwd[cwd] || '').trim();
+            if (v) workspaceTargets[cwd] = v;
+          }
+          const res = await apiJson('import', {
+            uploadToken, targetPath: targetPath.trim(),
+            includeAttachments, includeWorkspaceFiles, conflictPolicy, workspaceTargets,
+          });
+          const v = res.value || {};
+          if (res.ok === false && !v.importedSessions?.length) throw new Error(res.error || v.sessionFailures?.[0]?.error || '导入失败');
+          setResult(v);
+          try { await ctx.get('sessions')?.refresh?.(); } catch {}
+          if (props.onImported) props.onImported(v);
+        } catch (e) { setError(e.message || String(e)); }
+        finally { setBusy(false); }
+      }
+
+      function openSession(id) {
+        modalStore.close();
+        try {
+          ctx.get('layout')?.selectPanel?.(null);
+          ctx.get('layout')?.beginNavigation?.();
+        } catch {}
+        try { ctx.get('uiWorkspace')?.openSession?.(id); } catch {}
+      }
+
+      return h('div', null,
+        h('div', { className: 'dst-card' },
+          h('div', { className: 'dst-row', style: { justifyContent: 'space-between', marginBottom: 10 } },
+            h('strong', null, '1. 选择迁移包 (.zip)'),
+            fileName && h('span', { className: 'dst-tag' }, fileName)
+          ),
+          h('div', {
+            className: `dst-drop${dragOver ? ' dst-drop-over' : ''}`,
+            onClick: () => inputRef.current?.click(),
+            onDragOver: (e) => { e.preventDefault(); setDragOver(true); },
+            onDragLeave: () => setDragOver(false),
+            onDrop: (e) => { e.preventDefault(); setDragOver(false); handleFile(e.dataTransfer.files?.[0]); },
+          },
+            h('div', null, busy && !inspectInfo ? '正在解析迁移包…' : '点击选择文件，或将 .zip 拖到这里'),
+            h('div', { className: 'dst-muted', style: { marginTop: 4 } }, '导入不会覆盖本机任何现有对话，始终创建全新会话。'),
+            h('input', { ref: inputRef, type: 'file', accept: '.zip,application/zip', style: { display: 'none' }, onChange: (e) => handleFile(e.target.files?.[0]) })
+          ),
+          inspectInfo && h('div', { style: { marginTop: 12, padding: 12, borderRadius: 8, background: 'rgba(128,128,128,.07)' } },
+            h('div', null, `包内共 ${inspectInfo.sessions?.length || 0} 条对话、${inspectInfo.attachmentCount || 0} 个附件（${fmtBytes(inspectInfo.attachmentBytes)}）` +
+              (inspectInfo.workspaceFileCount ? `、${inspectInfo.workspaceFileCount} 个工作区文件` : '')),
+            h('div', { style: { marginTop: 6 } },
+              (inspectInfo.sessions || []).slice(0, 8).map((s, i) => h('div', { key: s.id || i, className: 'dst-row', style: { justifyContent: 'space-between', fontSize: 12 } },
+                h('span', null, `• ${s.title || s.id}`),
+                h('span', { className: 'dst-muted' }, `${s.eventCount || 0} 事件`)
+              )),
+              (inspectInfo.sessions?.length || 0) > 8 && h('div', { className: 'dst-muted' }, `…以及另外 ${inspectInfo.sessions.length - 8} 条`)
+            )
+          )
+        ),
+
+        inspectInfo && !result && h('div', { className: 'dst-card' },
+          h('div', null, h('strong', null, '2. 指定恢复位置（本机目录）')),
+          h('div', { className: 'dst-muted', style: { margin: '4px 0 10px' } },
+            '默认把原工作目录的对话恢复到下方主目录。若包内对话来自多个不同原目录，可在下方单独为某个原目录指定映射目录。'),
+          h('div', { className: 'dst-row' },
+            h('div', { className: 'dst-grow' },
+              h('input', { className: 'dst-input', value: targetPath, placeholder: '例如 D:\\work\\my-project', onChange: (e) => setTargetPath(e.target.value) })
+            ),
+            h('button', { className: 'dst-btn', onClick: () => pickDir(setTargetPath) }, '浏览…')
+          ),
+          (inspectInfo.sourceCwds || []).length > 1 && h('div', { style: { marginTop: 10 } },
+            h('div', { className: 'dst-muted', style: { marginBottom: 6 } }, '按原目录单独映射（留空则使用上面的主目录）：'),
+            inspectInfo.sourceCwds.map((cwd) => h('div', { key: cwd, className: 'dst-row', style: { marginBottom: 6 } },
+              h('span', { className: 'dst-mono dst-muted', style: { flex: '0 0 38%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: cwd }, cwd),
+              h('div', { className: 'dst-grow' },
+                h('input', { className: 'dst-input', placeholder: targetPath || '目标目录', value: perCwd[cwd] || '', onChange: (e) => setPerCwd({ ...perCwd, [cwd]: e.target.value }) })
+              )
+            ))
+          ),
+          h('div', { className: 'dst-row', style: { marginTop: 14, gap: 20 } },
+            h('label', { className: 'dst-row', style: { cursor: 'pointer', gap: 6 } },
+              h('input', { type: 'checkbox', className: 'dst-check', checked: includeAttachments, onChange: (e) => setIncludeAttachments(e.target.checked) }),
+              '恢复图片与附件'
+            ),
+            h('label', { className: 'dst-row', style: { cursor: 'pointer', gap: 6 } },
+              h('input', { type: 'checkbox', className: 'dst-check', checked: includeWorkspaceFiles, onChange: (e) => setIncludeWorkspaceFiles(e.target.checked) }),
+              '恢复工作区文件'
+            )
+          ),
+          h('div', { className: 'dst-row', style: { marginTop: 10, gap: 16 } },
+            h('span', { className: 'dst-muted' }, '工作区文件重名时：'),
+            [['rename', '自动改名（推荐）'], ['skip', '保留本机已有文件并跳过'], ['overwrite', '覆盖同名文件']].map(([v, label]) =>
+              h('label', { key: v, className: 'dst-row', style: { cursor: 'pointer', gap: 4 } },
+                h('input', { type: 'radio', className: 'dst-check', name: 'dst-conflict', checked: conflictPolicy === v, onChange: () => setConflictPolicy(v) }),
+                label
+              )
+            )
+          ),
+          h('div', { className: 'dst-row', style: { marginTop: 16, justifyContent: 'flex-end' } },
+            onDone && h('button', { className: 'dst-btn', onClick: onDone }, '取消'),
+            h('button', { className: 'dst-btn dst-btn-pri', disabled: busy || !targetPath.trim(), onClick: runImport },
+              busy ? '正在导入…' : '导入对话'
+            )
+          )
+        ),
+
+        error && h('div', { className: 'dst-err' }, error),
+        result && h('div', { className: result.ok || (result.importedSessions || []).length ? 'dst-ok' : 'dst-err' },
+          h('div', null, `${(result.importedSessions || []).length ? '✅' : '⚠️'} 成功导入 ${(result.importedSessions || []).length} 条对话` +
+            (result.attachmentsImported ? `、${result.attachmentsImported} 个附件` : '') +
+            (result.workspaceFilesImported ? `、${result.workspaceFilesImported} 个工作区文件` : '') +
+            `。导入的对话无需重启即可点击打开。`),
+          (result.importedSessions || []).map((s) => h('div', { key: s.newId, className: 'dst-row', style: { justifyContent: 'space-between', marginTop: 6 } },
+            h('span', null, s.title || s.newId),
+            h('button', { className: 'dst-btn dst-btn-sm dst-btn-pri', onClick: () => openSession(s.newId) }, '打开对话 →')
+          )),
+          (result.sessionFailures || []).map((f) => h('div', { key: f.oldId, style: { marginTop: 6 } }, `失败（${f.title}）：${f.error}`)),
+          (result.warnings || []).map((w, i) => h('div', { className: 'dst-muted', key: i }, `提示：${w}`)),
+          onDone && h('div', { style: { marginTop: 12 } },
+            h('button', { className: 'dst-btn', onClick: () => { setResult(null); setInspectInfo(null); setUploadToken(''); setFileName(''); } }, '继续导入其他迁移包')
+          )
+        )
+      );
+    }
+
+    // ---------- Full Sidebar Page & Modal ----------
+    function TransferWorkspace(props) {
+      const { ctx, mode, setMode, initialIds, onDone, compact } = props;
+      return h(React.Fragment, null,
+        h('div', { className: 'dst-tabs' },
+          h('button', { className: `dst-tab${mode === 'export' ? ' dst-tab-on' : ''}`, onClick: () => setMode('export') }, '📤 导出对话'),
+          h('button', { className: `dst-tab${mode === 'import' ? ' dst-tab-on' : ''}`, onClick: () => setMode('import') }, '📥 导入迁移包')
+        ),
+        mode === 'export'
+          ? h(ExportPanel, { key: 'exp-' + (initialIds || []).join(','), ctx, initialIds, onDone, compact })
+          : h(ImportPanel, { ctx, onDone })
+      );
+    }
+
+    function makePage(ctx) {
+      return function SessionTransferPage() {
+        const [mode, setMode] = React.useState('export');
+        return h('div', { className: 'dst-wrap', style: { overflowY: 'auto', height: '100%', boxSizing: 'border-box' } },
+          h('h1', { className: 'dst-title' }, '对话迁移'),
+          h('p', { className: 'dst-sub' }, '把单条或多条对话（含图片与文件附件，可选工作区文件）打包为一个 .zip，在另一台电脑免重启导入。'),
+          h(TransferWorkspace, { ctx, mode, setMode })
+        );
+      };
+    }
+
+    function ModalHost() {
+      const m = useModal();
+      const [mode, setMode] = React.useState('export');
+      React.useEffect(() => { if (m.open) setMode('export'); }, [m.open]);
+      const ctxRef = React.useRef(modalCtx);
+      React.useEffect(() => {
+        const onKey = (e) => { if (e.key === 'Escape' && modalStore.getSnapshot().open) modalStore.close(); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, []);
+      if (!m.open || !modalCtx) return null;
+      return h('div', { className: 'dst-overlay', onMouseDown: (e) => { if (e.target === e.currentTarget) modalStore.close(); } },
+        h('div', { className: 'dst-modal' },
+          h('div', { className: 'dst-modal-head' },
+            h('strong', { style: { fontSize: 15 } }, '对话迁移 · 分享对话'),
+            h('button', { className: 'dst-btn dst-btn-sm', onClick: modalStore.close }, '✕')
+          ),
+          h('div', { className: 'dst-modal-body' },
+            h(TransferWorkspace, { ctx: modalCtx, mode, setMode, initialIds: m.initialIds, onDone: modalStore.close, compact: true })
+          )
+        )
+      );
+    }
+    let modalCtx = null;
+
+    function TransferMenuIcon() {
+      return h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round' },
+        h('path', { d: 'M13.5 10v2.5A1.5 1.5 0 0 1 12 14H4a1.5 1.5 0 0 1-1.5-1.5V10' }),
+        h('path', { d: 'M11 5.5L8 8.5 5 5.5M8 8.5v-7' })
+      );
+    }
+
+    function LegacyMenuItem(props) {
+      const sessionId = props.sessionId || props.id || props.session?.id || props.owner?.sessionId || props.owner?.session?.id || props.owner?.id;
+      if (!sessionId) return null;
+      return h('button', {
+        type: 'button', role: 'menuitem', className: 'dst-menu-item',
+        onClick: (e) => {
+          e.preventDefault(); e.stopPropagation();
+          modalStore.show({ sessionIds: [sessionId] });
+          // close Radix/context menu
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+        },
+      }, '导出/迁移此对话…');
+    }
+
+    function HeaderExportButton(props) {
+      const sid = props.sessionId || props.session?.id || props.owner?.sessionId;
+      return h('button', {
+        type: 'button',
+        className: 'dst-hdr-btn',
+        'data-session-transfer-header-btn': '1',
+        title: '导出/分享此对话（打包为 .zip 迁移包）',
+        onClick: (e) => {
+          e.preventDefault(); e.stopPropagation();
+          modalStore.show({ sessionIds: sid ? [sid] : [] });
+        },
+      }, '分享/导出');
+    }
+
+    function SidebarIcon({ size = 20 } = {}) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' },
+        h('path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }),
+        h('polyline', { points: '7 10 12 15 17 10' }),
+        h('line', { x1: 12, y1: 15, x2: 12, y2: 3 })
+      );
+    }
+
+    return {
+      name: 'dsh-session-transfer',
+      inject: ['slots'],
+      apply(ctx) {
+        modalCtx = ctx;
+        try {
+          if (typeof document !== 'undefined' && !document.getElementById('dsh-session-transfer-style')) {
+            const st = document.createElement('style');
+            st.id = 'dsh-session-transfer-style';
+            st.textContent = css;
+            document.head.appendChild(st);
+          }
+        } catch {}
+
+        try {
+          ctx.slots.inject('main', () =>
+            ctx.slots.register({ name: 'main', key: PAGE_ID }, makePage(ctx))
+          );
+        } catch (e) { console.error('[dsh-session-transfer] main slot:', e); }
+
+        try {
+          ctx.slots.inject('sidebar.panellist', () =>
+            ctx.slots.register({ name: 'sidebar.panellist', id: PAGE_ID, order: 40, label: () => '对话迁移' }, SidebarIcon)
+          );
+        } catch (e) { console.error('[dsh-session-transfer] sidebar.panellist slot:', e); }
+
+        try {
+          ctx.slots.inject('conversation.session.header.utilities', () =>
+            ctx.slots.register({
+              name: 'conversation.session.header.utilities',
+              id: 'session-transfer.header-export',
+              order: 25,
+              label: () => '分享/导出对话',
+              inject: (sessionId) => ({ sessionId }),
+            }, HeaderExportButton)
+          );
+        } catch (e) { console.warn('[dsh-session-transfer] header utilities slot:', e); }
+
+        try {
+          ctx.slots.inject('shell.overlay', () =>
+            ctx.slots.register({ name: 'shell.overlay', id: 'session-transfer-modal', order: 50 }, ModalHost)
+          );
+        } catch (e) { console.error('[dsh-session-transfer] shell.overlay slot:', e); }
+
+        // Session right-click menu: prefer native contextMenus service; fallback to legacy slot.
+        const cm = ctx.get('contextMenus');
+        if (cm && typeof cm.register === 'function') {
+          try { ctx.effect(() => ctx.slots.register({ name: 'contextMenu.icon', key: 'session-transfer.export-icon' }, TransferMenuIcon), 'dsh-session-transfer: menu icon'); } catch {}
+          try {
+            ctx.effect(() => cm.register({
+              id: 'session-transfer.export',
+              target: 'session',
+              order: 45,
+              observe: () => [ctx.locale].filter(Boolean),
+              resolve: ({ sessionId }) => [{
+                id: 'export',
+                label: '导出/迁移此对话',
+                icon: { key: 'session-transfer.export-icon' },
+                separatorBefore: true,
+                run: () => modalStore.show({ sessionIds: sessionId ? [sessionId] : [] }),
+              }],
+            }), 'dsh-session-transfer: native context menu');
+            return;
+          } catch (e) {
+            console.warn('[dsh-session-transfer] contextMenus register failed, fallback to slot:', e);
+          }
+        }
+        try {
+          ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>
+            ctx.slots.register({ name: 'sidebar.workspaces.session.menu.item', id: 'session-transfer.export', order: 45, label: () => '导出/迁移此对话' }, LegacyMenuItem)
+          );
+        } catch (e) { console.warn('[dsh-session-transfer] legacy session menu slot:', e); }
+      },
+    };
+  },
+});

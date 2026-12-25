@@ -1,0 +1,324 @@
+// dsh-session-transfer — host plugin entry.
+// Exposes HTTP API for the Web UI (mounted lazily when `webServer` is present) and
+// agent tools `session_export` / `session_import` (when `tools` is present).
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { createTransferService } from './lib/service.js';
+import { formatSize } from './lib/core.js';
+
+export const API_PREFIX = '/session-transfer/api';
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB archive cap
+
+export function apply(ctx) {
+  const logger = ctx.logger || console;
+  const service = createTransferService(ctx, logger);
+
+  const tempRoot = path.join(os.tmpdir(), 'dsh-session-transfer', 'runtime');
+  const downloads = new Map(); // token -> { filePath, downloadName, expiresAt }
+  const uploads = new Map(); // token -> { filePath, expiresAt }
+
+  function pruneMaps() {
+    const now = Date.now();
+    for (const [k, v] of downloads) if (v.expiresAt < now) downloads.delete(k);
+    for (const [k, v] of uploads) if (v.expiresAt < now) {
+      uploads.delete(k);
+      fs.rm(v.filePath, { force: true }).catch(() => {});
+    }
+  }
+
+  function admits(req) {
+    try {
+      if (typeof ctx.get !== 'function') return true;
+      const connection = ctx.get('connection');
+      if (!connection || typeof connection.requestRejection !== 'function') return true;
+      return connection.requestRejection(req) === undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  const route = {
+    kind: 'prefix',
+    path: API_PREFIX,
+    async handler(req, res) {
+      try {
+        if (!admits(req)) return writeJson(res, 403, { ok: false, error: 'forbidden' });
+        const url = new URL(req.url || '/', 'http://dsh.internal');
+        const idx = url.pathname.indexOf(API_PREFIX);
+        const action = idx >= 0 ? url.pathname.slice(idx + API_PREFIX.length).replace(/^\/+/, '') : '';
+
+        if (action === 'sessions' && (req.method === 'GET' || req.method === 'POST')) {
+          const list = await service.listSessionsForPicker();
+          return writeJson(res, 200, { ok: true, value: { sessions: list } });
+        }
+
+        if (action === 'export' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const result = await service.exportPackage({
+            sessionIds: Array.isArray(body.sessionIds) ? body.sessionIds : (body.sessionId ? [body.sessionId] : []),
+            includeAttachments: body.includeAttachments !== false,
+            includeWorkspaceFiles: Boolean(body.includeWorkspaceFiles),
+          });
+          pruneMaps();
+          const token = crypto.randomUUID();
+          downloads.set(token, { filePath: result.filePath, downloadName: result.downloadName, expiresAt: Date.now() + 30 * 60 * 1000 });
+          return writeJson(res, 200, {
+            ok: true,
+            value: {
+              ...result,
+              downloadUrl: `${API_PREFIX}/download?token=${encodeURIComponent(token)}`,
+            },
+          });
+        }
+
+        if (action === 'inspect' && req.method === 'POST') {
+          const buf = await readBinaryBody(req, MAX_UPLOAD_BYTES);
+          const info = service.inspectPackage(buf);
+          const dir = path.join(tempRoot, 'uploads');
+          await fs.mkdir(dir, { recursive: true });
+          pruneMaps();
+          const token = crypto.randomUUID();
+          const filePath = path.join(dir, `${token}.zip`);
+          await fs.writeFile(filePath, buf);
+          uploads.set(token, { filePath, expiresAt: Date.now() + 60 * 60 * 1000 });
+          return writeJson(res, 200, { ok: true, value: { uploadToken: token, info } });
+        }
+
+        if (action === 'import' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const uploadToken = String(body.uploadToken || '');
+          const staged = uploads.get(uploadToken);
+          if (!staged || !path.resolve(staged.filePath).startsWith(path.resolve(path.join(tempRoot, 'uploads')))) {
+            return writeJson(res, 400, { ok: false, error: '上传的迁移包已失效，请重新选择文件上传' });
+          }
+          const zipBuffer = await fs.readFile(staged.filePath);
+          uploads.delete(uploadToken);
+          fs.rm(staged.filePath, { force: true }).catch(() => {});
+          const result = await service.importPackage(zipBuffer, {
+            targetPath: body.targetPath,
+            includeAttachments: body.includeAttachments !== false,
+            includeWorkspaceFiles: body.includeWorkspaceFiles !== false,
+            conflictPolicy: body.conflictPolicy || 'rename',
+            workspaceTargets: body.workspaceTargets && typeof body.workspaceTargets === 'object' ? body.workspaceTargets : undefined,
+          });
+          return writeJson(res, 200, { ok: result.ok, value: result, error: result.ok ? undefined : firstFailureText(result) });
+        }
+
+        if (action === 'download' && req.method === 'GET') {
+          const token = url.searchParams.get('token') || '';
+          const item = downloads.get(token);
+          if (!item || item.expiresAt < Date.now()) return writeJson(res, 404, { ok: false, error: '下载链接已过期，请重新导出' });
+          // Ensure the file still lives inside our plugin temp root before serving.
+          if (!path.resolve(item.filePath).startsWith(path.resolve(tempRoot)) && !path.resolve(item.filePath).startsWith(path.resolve(os.tmpdir(), 'dsh-session-transfer'))) {
+            return writeJson(res, 403, { ok: false, error: '非法文件位置' });
+          }
+          const data = await fs.readFile(item.filePath);
+          const asciiName = item.downloadName.replace(/[^\x20-\x7e]/g, '_');
+          res.writeHead(200, {
+            'Content-Type': 'application/zip',
+            'Content-Length': String(data.length),
+            'Content-Disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(item.downloadName)}`,
+            'Cache-Control': 'no-store',
+          });
+          downloads.delete(token);
+          res.end(data, () => { fs.rm(item.filePath, { force: true }).catch(() => {}); });
+          return;
+        }
+
+        return writeJson(res, 404, { ok: false, error: `未知接口：${req.method} ${action}` });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        logger.warn?.(`[dsh-session-transfer] api error: ${msg}`);
+        return writeJson(res, 200, { ok: false, error: msg });
+      }
+    },
+  };
+
+  // Mount HTTP routes when webServer is available (never blocks headless profiles).
+  if (typeof ctx.inject === 'function') {
+    ctx.effect(() => {
+      const fiber = ctx.inject(['webServer'], (webCtx) => {
+        webCtx.effect(() => webCtx.webServer.register(route), 'dsh-session-transfer: http routes');
+        logger.info?.(`[dsh-session-transfer] HTTP API ready at ${API_PREFIX}/*`);
+      });
+      return () => { try { fiber?.dispose?.(); } catch {} };
+    }, 'dsh-session-transfer: webServer mount');
+  } else {
+    const ws = ctx.get?.('webServer');
+    if (ws && typeof ws.register === 'function') ctx.effect(() => ws.register(route), 'dsh-session-transfer: http routes');
+  }
+
+  // Register model tools when tools registry is available.
+  if (typeof ctx.inject === 'function') {
+    ctx.effect(() => {
+      const fiber = ctx.inject(['tools'], (toolCtx) => {
+        registerModelTools(toolCtx, service, ctx);
+      });
+      return () => { try { fiber?.dispose?.(); } catch {} };
+    }, 'dsh-session-transfer: tools mount');
+  } else {
+    const t = ctx.get?.('tools');
+    if (t && typeof t.register === 'function') registerModelTools(ctx, service, ctx);
+  }
+
+  ctx.effect(() => () => {
+    for (const [, v] of uploads) fs.rm(v.filePath, { force: true }).catch(() => {});
+    uploads.clear();
+    downloads.clear();
+  }, 'dsh-session-transfer: temp cleanup');
+}
+
+function registerModelTools(toolCtx, service, rootCtx) {
+  const textOutput = () => ({
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { text: { type: 'string' } },
+      required: ['text'],
+    },
+    render: (_args, value) => [{ type: 'text', text: String(value?.text ?? '') }],
+  });
+
+  const reg = (def) => {
+    try {
+      toolCtx.effect(() => toolCtx.tools.register(def), `dsh-session-transfer: tool ${def.name}`);
+    } catch (err) {
+      toolCtx.logger?.warn?.(`tool ${def.name} register failed: ${err?.message || err}`);
+    }
+  };
+
+  reg({
+    name: 'session_export',
+    description: 'Export one or more DSH conversations into a portable ZIP migration package (with images/attachments, and optional workspace files). Use it when the user wants to share or move a conversation to another machine. Omit session_id to export the current session.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        session_id: { type: 'string', description: 'Session ID to export. Omit for the current conversation.' },
+        session_ids: { type: 'array', items: { type: 'string' }, description: 'Optional list of multiple session IDs to include in one package.' },
+        include_attachments: { type: 'boolean', description: 'Include image/file attachments (default true).' },
+        include_workspace_files: { type: 'boolean', description: 'Also pack non-dependency workspace files (excludes .git, node_modules, build dirs; default false).' },
+        output_dir: { type: 'string', description: 'Optional folder to save the ZIP into (default: OS temp dir).' },
+      },
+    },
+    output: textOutput(),
+    async execute(args, exec) {
+      try {
+        const currentId = exec?.agent?.session?.id || exec?.agent?.id || exec?.sessionId;
+        const ids = Array.isArray(args?.session_ids) && args.session_ids.length
+          ? args.session_ids.map(String)
+          : [String(args?.session_id || currentId || '')].filter(Boolean);
+        if (!ids.length) return { text: JSON.stringify({ ok: false, error: '未能确定要导出的会话 ID，请明确传入 session_id' }) };
+        const outDir = args?.output_dir ? path.resolve(String(args.output_dir)) : undefined;
+        if (outDir) await fs.mkdir(outDir, { recursive: true });
+        const r = await service.exportPackage({
+          sessionIds: ids,
+          includeAttachments: args?.include_attachments !== false,
+          includeWorkspaceFiles: Boolean(args?.include_workspace_files),
+          outPath: outDir ? path.join(outDir, `session-transfer-${Date.now()}.zip`) : undefined,
+          signal: exec?.signal,
+        });
+        return {
+          text: JSON.stringify({
+            ok: true,
+            filePath: r.filePath,
+            size: formatSize(r.sizeBytes),
+            summary: r.summary,
+            hint: `把这个 .zip 文件发到另一台电脑，在对方 DSH 的「对话迁移」面板导入即可；也可让对方运行 session_import 工具并传入 file_path。`,
+          }, null, 2),
+        };
+      } catch (err) {
+        return { text: JSON.stringify({ ok: false, error: String(err?.message || err) }) };
+      }
+    },
+  });
+
+  reg({
+    name: 'session_import',
+    description: 'Import a DSH conversation migration ZIP package (created by session_export or the Session Transfer panel) into a local workspace directory on this machine. Sessions appear in the sidebar without restarting DSH and are never overwritten (a fresh session ID is assigned).',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        file_path: { type: 'string', description: 'Absolute path to the migration .zip file on this machine.' },
+        target_path: { type: 'string', description: 'Local directory path to bind imported conversations to (created if missing). Defaults to a new folder under current cwd.' },
+        include_attachments: { type: 'boolean', description: 'Restore image/file attachments into this machine (default true).' },
+        include_workspace_files: { type: 'boolean', description: 'Extract packed workspace files into target_path (default true).' },
+        conflict_policy: { type: 'string', enum: ['rename', 'skip', 'overwrite'], description: 'What to do when extracted workspace files already exist (default: rename, never overwrite).' },
+      },
+    },
+    output: textOutput(),
+    async execute(args, exec) {
+      try {
+        const filePath = String(args?.file_path || '').trim();
+        if (!filePath) return { text: JSON.stringify({ ok: false, error: '缺少 file_path 参数' }) };
+        const st = await fs.stat(filePath).catch(() => null);
+        if (!st || !st.isFile()) return { text: JSON.stringify({ ok: false, error: `迁移包文件不存在：${filePath}` }) };
+        let targetPath = args?.target_path ? path.resolve(String(args.target_path)) : '';
+        if (!targetPath) {
+          const baseCwd = exec?.agent?.session?.header?.cwd || process.cwd();
+          const manifest = service.inspectPackage(await fs.readFile(filePath));
+          const firstTitle = (manifest.sessions[0]?.title || 'imported').slice(0, 30);
+          const stem = firstTitle.replace(/[\\/:*?"<>|]/g, '_');
+          targetPath = path.join(baseCwd, `${stem}-导入`);
+        }
+        const zipBuffer = await fs.readFile(filePath);
+        const result = await service.importPackage(zipBuffer, {
+          targetPath,
+          includeAttachments: args?.include_attachments !== false,
+          includeWorkspaceFiles: args?.include_workspace_files !== false,
+          conflictPolicy: args?.conflict_policy || 'rename',
+          signal: exec?.signal,
+        });
+        const sessions = rootCtx.get?.('sessions');
+        if (sessions && typeof sessions.refresh === 'function') await sessions.refresh().catch(() => {});
+        return {
+          text: JSON.stringify({
+            ...result,
+            hint: result.importedSessions.length
+              ? '导入完成，已在左侧边栏对应工作区下生成新对话（可刷新列表查看），直接点开即可继续对话。'
+              : '没有对话被成功导入，请查看 sessionFailures。',
+          }, null, 2),
+        };
+      } catch (err) {
+        return { text: JSON.stringify({ ok: false, error: String(err?.message || err) }) };
+      }
+    },
+  });
+}
+
+function writeJson(res, status, obj) {
+  try {
+    const body = JSON.stringify(obj);
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(body);
+  } catch {
+    try { res.end(); } catch {}
+  }
+}
+
+async function readJsonBody(req, limitBytes = 64 * 1024 * 1024) {
+  const buf = await readBinaryBody(req, limitBytes);
+  if (!buf.length) return {};
+  return JSON.parse(buf.toString('utf8'));
+}
+
+async function readBinaryBody(req, limitBytes) {
+  const declared = Number(req.headers?.['content-length'] || 0);
+  if (declared && declared > limitBytes) throw new Error(`请求体过大（超过 ${formatSize(limitBytes)}）`);
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > limitBytes) throw new Error(`请求体过大（超过 ${formatSize(limitBytes)}）`);
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks, total);
+}
+
+function firstFailureText(result) {
+  const f = result.sessionFailures?.[0];
+  return f ? `${f.title || f.oldId}：${f.error}` : '导入失败';
+}

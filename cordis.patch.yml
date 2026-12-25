@@ -1,0 +1,3 @@
+- insert:
+    - id: session-transfer
+      name: 'dsh-session-transfer'

@@ -1,0 +1,3 @@
+- insert:
+    - id: session-transfer-test-fixture
+      name: 'dsh-session-transfer-test-fixture'

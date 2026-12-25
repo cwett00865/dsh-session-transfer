@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session Transfer",
+    "description": "Export any single conversation (or multiple conversations) into a portable ZIP package and import it on another machine with one click. Includes images and file attachments, optional workspace files, and automatic rebinding to a local workspace. Opens from the left sidebar \"Session Transfer\" panel or the \"Export\" button in a conversation's top-right header, and also provides the session_export / session_import tools for the assistant."
+  }
+}
