@@ -1,7 +1,7 @@
 {
   "name": "dsh-session-transfer",
-  "version": "0.2.0",
-  "description": "Export and import DeepSeek Harness conversations or whole workspaces (sessions + attachments + workspace files) as portable ZIP archives, from UI or agent tools.",
+  "version": "0.3.0",
+  "description": "Export and import DeepSeek Harness conversations or whole workspaces (sessions + attachments + workspace files) as portable ZIP archives, from UI or agent tools. Imported conversations can be restored into a new directory or merged into any existing local workspace.",
   "type": "module",
   "main": "./index.js",
   "icon": "./icon.svg",

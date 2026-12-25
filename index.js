@@ -253,16 +253,16 @@ function registerModelTools(toolCtx, service, rootCtx) {
 
   reg({
     name: 'session_import',
-    description: 'Import a DSH conversation migration ZIP package or a whole-workspace migration package (created by session_export or the Session Transfer panel) into a local workspace directory on this machine. Sessions appear in the sidebar without restarting DSH and are never overwritten (a fresh session ID is assigned). For a whole-workspace package, pass target_path as the new directory to restore the workspace into.',
+    description: 'Import a DSH conversation migration ZIP package or a whole-workspace migration package (created by session_export or the Session Transfer panel) into a local workspace on this machine. Sessions appear in the sidebar without restarting DSH and are never overwritten (a fresh session ID is assigned). Pass target_path as the directory of an EXISTING local workspace to merge the imported sessions into it (the workspace is reused, not recreated; existing files are kept when conflict_policy is skip), or as a new directory to restore/create a workspace there. Call the workspaces API or inspect the sidebar to find existing workspace paths.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         file_path: { type: 'string', description: 'Absolute path to the migration .zip file on this machine.' },
-        target_path: { type: 'string', description: 'Local directory path to bind imported conversations to (created if missing). Defaults to a new folder under current cwd.' },
+        target_path: { type: 'string', description: 'Local directory path to bind imported conversations to. Pass an existing workspace path to merge into that workspace (reused, not recreated); a missing directory is created as a new workspace. Defaults to a new folder under current cwd.' },
         include_attachments: { type: 'boolean', description: 'Restore image/file attachments into this machine (default true).' },
         include_workspace_files: { type: 'boolean', description: 'Extract packed workspace files into target_path (default true).' },
-        conflict_policy: { type: 'string', enum: ['rename', 'skip', 'overwrite'], description: 'What to do when extracted workspace files already exist (default: rename, never overwrite).' },
+        conflict_policy: { type: 'string', enum: ['rename', 'skip', 'overwrite'], description: 'What to do when extracted workspace files already exist (default: rename, never overwrite). Use skip when merging into an existing workspace to keep local files untouched and only add new ones.' },
       },
     },
     output: textOutput(),

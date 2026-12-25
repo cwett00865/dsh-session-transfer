@@ -164,3 +164,68 @@ test('explicit session export still works and is labelled sessions mode; empty w
     await fsp.rm(fx.root, { recursive: true, force: true });
   }
 });
+
+test('workspace package can be merged into an EXISTING local workspace without recreating it or overwriting local files', async () => {
+  const fx = await makeFixture();
+  try {
+    const svc = createTransferService(fx.ctx);
+    const outPath = path.join(fx.root, 'pkg.zip');
+    await svc.exportPackage({ workspacePaths: [fx.wsA], includeAttachments: false, includeWorkspaceFiles: true, outPath });
+    const buf = await fsp.readFile(outPath);
+
+    // The destination workspace already exists on this machine with its own files and one conversation.
+    await fsp.writeFile(path.join(fx.wsB, 'README.md'), 'beta readme');
+    const imported = await svc.importPackage(buf, {
+      targetPath: fx.wsB,
+      includeAttachments: false,
+      includeWorkspaceFiles: true,
+      conflictPolicy: 'skip',
+    });
+    assert.equal(imported.ok, true);
+    assert.equal(imported.mode, 'workspace');
+    assert.equal(imported.importedSessions.length, 2);
+    assert.equal(imported.sessionFailures.length, 0);
+    // The registry workspace at wsB is reused (resolveByPath), not recreated.
+    assert.deepEqual(imported.workspacePaths.map((p) => path.resolve(p)), [path.resolve(fx.wsB)]);
+    for (const s of imported.importedSessions) assert.equal(path.resolve(s.cwd), path.resolve(fx.wsB));
+    assert.equal(fx.created.length, 2);
+    for (const c of fx.created) assert.equal(path.resolve(c.meta.cwd), path.resolve(fx.wsB));
+    assert.equal(fx.attached.length, 2);
+    // Workspace files: existing local files are untouched; only new files are added.
+    assert.equal(await fsp.readFile(path.join(fx.wsB, 'README.md'), 'utf8'), 'beta readme');
+    assert.equal(await fsp.readFile(path.join(fx.wsB, 'note.md'), 'utf8'), 'beta note');
+    assert.equal(await fsp.readFile(path.join(fx.wsB, 'src', 'hello.txt'), 'utf8'), 'hello alpha');
+    assert.equal(fs.existsSync(path.join(fx.wsB, 'README (1).md')), false);
+    assert.equal(imported.workspaceFilesImported, 1);
+    assert.equal(imported.workspaceFilesSkipped, 1);
+    assert.equal(imported.workspaceFilesRenamed, 0);
+  } finally {
+    await fsp.rm(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('ordinary single-conversation package can also be imported into a chosen existing workspace', async () => {
+  const fx = await makeFixture();
+  try {
+    const svc = createTransferService(fx.ctx);
+    const result = await svc.exportPackage({ sessionIds: ['s-b1'], includeAttachments: false, outPath: path.join(fx.root, 'one.zip') });
+    const buf = await fsp.readFile(result.filePath);
+    const info = svc.inspectPackage(buf);
+    assert.equal(info.mode, 'sessions');
+    // User picks the existing Alpha workspace as the destination for this conversation.
+    const imported = await svc.importPackage(buf, { targetPath: fx.wsA, includeAttachments: false, conflictPolicy: 'skip' });
+    assert.equal(imported.ok, true);
+    assert.equal(imported.mode, 'sessions');
+    assert.equal(imported.importedSessions.length, 1);
+    assert.equal(path.resolve(imported.importedSessions[0].cwd), path.resolve(fx.wsA));
+    assert.equal(fx.attached.length, 1);
+    assert.equal(fx.created[0].meta.cwd, path.resolve(fx.wsA));
+    assert.ok(fx.created[0].events.some((e) => e.type === 'session/title' && e.data && e.data.title === 'Beta 对话'));
+    // Existing files in the chosen workspace are never touched by a conversation-only import.
+    assert.equal(await fsp.readFile(path.join(fx.wsA, 'README.md'), 'utf8'), '# alpha\n');
+    assert.equal(await fsp.readFile(path.join(fx.wsA, 'src', 'hello.txt'), 'utf8'), 'hello alpha');
+    assert.deepEqual(imported.workspacePaths.map((p) => path.resolve(p)), [path.resolve(fx.wsA)]);
+  } finally {
+    await fsp.rm(fx.root, { recursive: true, force: true });
+  }
+});

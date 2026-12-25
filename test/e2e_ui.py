@@ -266,6 +266,68 @@ def main():
             opened_hdr = page.locator('[data-session-transfer-header-btn]').count() > 0
             print('[ui-e2e] opened imported conversation (header btn present):', opened_hdr, flush=True)
 
+            # 4b) Import a workspace package into an EXISTING local workspace freely chosen in the UI
+            wsB_path = seed['value']['wsB']
+            def list_workspaces():
+                req = urllib.request.Request(base + '/session-transfer/api/workspaces', data=b'{}',
+                                             headers={'Content-Type': 'application/json', 'Origin': base}, method='POST')
+                with opener.open(req, timeout=60) as r:
+                    body = json.loads(r.read().decode('utf-8'))
+                assert body.get('ok'), body
+                return body['value']['workspaces']
+            def norm(p):
+                return os.path.normcase(os.path.normpath(p))
+            ws_before = list_workspaces()
+            ws_b_count_before = next(w for w in ws_before if norm(w['path']) == norm(wsB_path))
+            print('[ui-e2e] workspaces before merge:', [(w['title'], w['path'], w['sessionCount']) for w in ws_before], flush=True)
+            # A local file in the chosen workspace conflicts by name with a file inside the package.
+            (Path(wsB_path) / 'src').mkdir(parents=True, exist_ok=True)
+            (Path(wsB_path) / 'src' / 'hello.txt').write_text('LOCAL-BETA-HELLO-KEEP-ME', encoding='utf-8')
+            (Path(wsB_path) / 'docs').mkdir(parents=True, exist_ok=True)
+            (Path(wsB_path) / 'docs' / 'note.md').write_text('# BETA-NOTE\nsecond workspace file', encoding='utf-8')
+            page.goto(f'{base}/?token={token}', wait_until='domcontentloaded')
+            page.wait_for_load_state('networkidle', timeout=60000)
+            page.wait_for_timeout(2000)
+            dismiss_dialogs()
+            open_transfer_from_sidebar()
+            page.wait_for_selector('.dst-title', timeout=15000)
+            page.locator('button.dst-tab').filter(has_text='导入迁移包').click()
+            page.wait_for_selector('input[type=file]', state='attached', timeout=10000)
+            page.locator('input[type=file]').set_input_files(str(ws_zip))
+            page.wait_for_function("document.body.textContent.includes('工作区迁移包') && document.body.textContent.includes('包内共 1 条对话')", timeout=20000)
+            page.wait_for_function("document.querySelectorAll('select[aria-label=\"选择导入目标工作区\"] option').length > 2", timeout=20000)
+            target_select = page.locator('select[aria-label="选择导入目标工作区"]')
+            page.screenshot(path=str(ART_DIR / 'ui-05a-workspace-import-before.png'))
+            target_select.select_option(value=wsB_path)
+            page.wait_for_timeout(400)
+            path_input = page.locator('input[placeholder*="work"]').first
+            picked_value = path_input.input_value()
+            btn_import = page.locator('button.dst-btn-pri').filter(has_text='导入到该工作区')
+            skip_radio = page.locator('input[name="dst-conflict"][type=radio]').nth(1)
+            skip_checked = skip_radio.is_checked()
+            hint_visible = page.get_by_text('已选已有工作区').count() > 0
+            print('[ui-e2e] picked existing workspace:', picked_value, '| button:', btn_import.inner_text(), '| skip default:', skip_checked, '| hint:', hint_visible, flush=True)
+            assert norm(picked_value) == norm(wsB_path), picked_value
+            assert btn_import.count() == 1
+            assert skip_checked, 'existing workspace import should default to skip-existing-files'
+            assert hint_visible, 'hint about merging into existing workspace missing'
+            page.screenshot(path=str(ART_DIR / 'ui-05b-workspace-import-existing.png'))
+            btn_import.click()
+            page.wait_for_function("document.body.textContent.includes('成功导入 1 条对话')", timeout=60000)
+            page.wait_for_function("document.body.textContent.includes('已并入已有工作区')", timeout=20000)
+            page.screenshot(path=str(ART_DIR / 'ui-05c-workspace-imported-existing.png'))
+            ws_after = list_workspaces()
+            ws_b_after = next(w for w in ws_after if norm(w['path']) == norm(wsB_path))
+            print('[ui-e2e] workspaces after merge:', [(w['title'], w['path'], w['sessionCount']) for w in ws_after], flush=True)
+            assert len(ws_after) == len(ws_before), 'importing into an existing workspace must not create a new workspace'
+            assert ws_b_after['sessionCount'] == ws_b_count_before['sessionCount'] + 1, (ws_b_count_before, ws_b_after)
+            local_hello = (Path(wsB_path) / 'src' / 'hello.txt').read_text(encoding='utf-8')
+            local_note = (Path(wsB_path) / 'docs' / 'note.md').read_text(encoding='utf-8')
+            assert local_hello == 'LOCAL-BETA-HELLO-KEEP-ME', local_hello
+            assert local_note.startswith('# BETA-NOTE'), local_note
+            assert not (Path(wsB_path) / 'src' / 'hello (1).txt').exists()
+            print('[ui-e2e] existing-workspace merge OK: wsB sessions', ws_b_count_before['sessionCount'], '->', ws_b_after['sessionCount'], '| local files kept', flush=True)
+
             # 5) Native right-click menu item check
             page.goto(f'{base}/?token={token}', wait_until='domcontentloaded')
             page.wait_for_load_state('networkidle', timeout=60000)

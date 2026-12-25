@@ -333,7 +333,11 @@ window.__ModuleLoader__.load({
       const [inspectInfo, setInspectInfo] = React.useState(null);
       const [uploadToken, setUploadToken] = React.useState('');
       const [targetPath, setTargetPath] = React.useState('');
+      const [autoTarget, setAutoTarget] = React.useState('');
+      const [workspaces, setWorkspaces] = React.useState([]);
+      const [targetWs, setTargetWs] = React.useState('');
       const [perCwd, setPerCwd] = React.useState({});
+      const [perCwdPick, setPerCwdPick] = React.useState({});
       const [includeAttachments, setIncludeAttachments] = React.useState(true);
       const [includeWorkspaceFiles, setIncludeWorkspaceFiles] = React.useState(true);
       const [conflictPolicy, setConflictPolicy] = React.useState('rename');
@@ -341,6 +345,33 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState('');
       const [result, setResult] = React.useState(null);
       const [dragOver, setDragOver] = React.useState(false);
+
+      const refreshWorkspaces = React.useCallback(async () => {
+        try {
+          const wsRes = await apiJson('workspaces', {}, 25000);
+          if (wsRes.ok) setWorkspaces(wsRes.value?.workspaces || []);
+        } catch (e) { /* 旧版宿主没有工作区接口时忽略，仍可手动填写目录 */ }
+      }, []);
+      React.useEffect(() => { refreshWorkspaces(); }, [refreshWorkspaces]);
+
+      const normKey = (p) => String(p || '').trim().replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+      const targetWsInfo = workspaces.find((w) => normKey(w.path) === normKey(targetWs)) || null;
+
+      function chooseTargetWorkspace(p) {
+        if (!p) {
+          setTargetWs('');
+          // 从「已有工作区」切回「新目录」时，如果路径还是那个工作区，就恢复默认建议目录
+          if (workspaces.some((w) => normKey(w.path) === normKey(targetPath))) setTargetPath(autoTarget || '');
+          setConflictPolicy('rename');
+          return;
+        }
+        const hit = workspaces.find((w) => normKey(w.path) === normKey(p));
+        const wsPath = hit ? hit.path : p;
+        setTargetWs(wsPath);
+        setTargetPath(wsPath);
+        // 并入已有工作区：默认只补充包内新增的文件，本机已有同名文件保持不动
+        setConflictPolicy('skip');
+      }
 
       async function handleFile(file) {
         if (!file) return;
@@ -354,16 +385,19 @@ window.__ModuleLoader__.load({
           setFileName(file.name);
           setInspectInfo(info);
           setUploadToken(res.value.uploadToken);
-          if (!targetPath) {
-            if (info.mode === 'workspace') {
-              // 工作区迁移包：默认恢复到新目录（原目录若在本机已存在，则建议同级的「-导入」目录，避免覆盖原工作区）
-              const origPath = (info.workspacePaths && info.workspacePaths[0]) || info.sourceCwds?.[0] || '';
-              const wsInfo = (info.workspaces || []).find((w) => w.path === origPath) || (info.workspaces || [])[0];
-              if (origPath) setTargetPath(wsInfo && wsInfo.existsLocally ? `${origPath}-导入` : origPath);
-            } else if (info.sourceCwds?.length) {
-              setTargetPath(info.sourceCwds[0]);
-            }
+          setTargetWs(''); setPerCwd({}); setPerCwdPick({}); setConflictPolicy('rename');
+          let suggested = '';
+          if (info.mode === 'workspace') {
+            // 工作区迁移包：默认建议恢复到一个新目录（原目录若在本机已存在，则建议同级的「-导入」目录，避免覆盖原工作区）
+            const origPath = (info.workspacePaths && info.workspacePaths[0]) || info.sourceCwds?.[0] || '';
+            const wsInfo = (info.workspaces || []).find((w) => w.path === origPath) || (info.workspaces || [])[0];
+            if (origPath) suggested = wsInfo && wsInfo.existsLocally ? `${origPath}-导入` : origPath;
+          } else if (info.sourceCwds?.length) {
+            suggested = info.sourceCwds[0];
           }
+          setTargetPath(suggested);
+          setAutoTarget(suggested);
+          refreshWorkspaces();
         } catch (e) { setError(e.message || String(e)); }
         finally { setBusy(false); }
       }
@@ -373,12 +407,21 @@ window.__ModuleLoader__.load({
           const u = ctx.get('uiWorkspace');
           if (u && typeof u.pickDirectory === 'function') {
             const p = await u.pickDirectory();
-            if (p) setter(p);
-            return;
+            if (p) { if (setter) setter(p); return p; }
+            return '';
           }
         } catch {}
         const manual = window.prompt('输入本机目标目录的完整路径：');
-        if (manual) setter(manual.trim());
+        if (manual) { const v = manual.trim(); if (setter) setter(v); return v; }
+        return '';
+      }
+
+      async function pickTargetDir() {
+        const p = await pickDir(null);
+        if (!p) return;
+        const hit = workspaces.find((w) => normKey(w.path) === normKey(p));
+        if (hit) chooseTargetWorkspace(hit.path);
+        else { setTargetWs(''); setTargetPath(p); }
       }
 
       async function runImport() {
@@ -387,7 +430,8 @@ window.__ModuleLoader__.load({
         try {
           const workspaceTargets = {};
           for (const cwd of (inspectInfo?.sourceCwds || [])) {
-            const v = (perCwd[cwd] || '').trim();
+            const pick = perCwdPick[cwd] || '';
+            const v = (pick === '__manual__' ? (perCwd[cwd] || '') : pick).trim();
             if (v) workspaceTargets[cwd] = v;
           }
           const res = await apiJson('import', {
@@ -448,25 +492,64 @@ window.__ModuleLoader__.load({
         ),
 
         inspectInfo && !result && h('div', { className: 'dst-card' },
-          h('div', null, h('strong', null, isWorkspacePkg ? '2. 恢复整个工作区（选择本机存放目录）' : '2. 指定恢复位置（本机目录）')),
+          h('div', null, h('strong', null, '2. 选择恢复位置（新目录，或本机已有工作区）')),
           h('div', { className: 'dst-muted', style: { margin: '4px 0 10px' } },
             isWorkspacePkg
-              ? '将把整个工作区的全部对话与工作区文件一起恢复到下方目录。默认目标是一个新目录（原目录已存在时自动建议「-导入」目录），不会覆盖原工作区；如需换位置可直接修改。'
-              : '默认把原工作目录的对话恢复到下方主目录。若包内对话来自多个不同原目录，可在下方单独为某个原目录指定映射目录。'),
+              ? '默认恢复到一个新目录（原目录已存在时自动建议「-导入」目录），不会覆盖原工作区；也可以在「导入到」里直接选择本机已有工作区，把对话并入其中。'
+              : '默认把原工作目录的对话恢复到下方主目录；也可以在「导入到」里选择本机已有工作区。若包内对话来自多个不同原目录，可在下方单独为某个原目录指定映射目录。'),
+          h('div', { className: 'dst-row', style: { marginBottom: 8 } },
+            h('span', { className: 'dst-muted', style: { flex: '0 0 auto', whiteSpace: 'nowrap' } }, '导入到：'),
+            h('div', { className: 'dst-grow' },
+              h('select', {
+                className: 'dst-input',
+                'aria-label': '选择导入目标工作区',
+                value: targetWs,
+                onChange: (e) => chooseTargetWorkspace(e.target.value),
+                style: { cursor: 'pointer' },
+              },
+                h('option', { value: '' }, '新目录（默认，使用下方路径）'),
+                workspaces.map((w) => h('option', { key: w.path, value: w.path },
+                  `${w.title || w.path} — ${w.path}（${w.sessionCount || 0} 条对话${w.exists === false ? '，目录不存在' : ''}）`
+                ))
+              )
+            )
+          ),
           h('div', { className: 'dst-row' },
             h('div', { className: 'dst-grow' },
-              h('input', { className: 'dst-input', value: targetPath, placeholder: '例如 D:\\work\\my-project', onChange: (e) => setTargetPath(e.target.value) })
+              h('input', { className: 'dst-input', value: targetPath, placeholder: '例如 D:\\work\\my-project', onChange: (e) => { const v = e.target.value; setTargetPath(v); if (targetWs && normKey(v) !== normKey(targetWs)) setTargetWs(''); } })
             ),
-            h('button', { className: 'dst-btn', onClick: () => pickDir(setTargetPath) }, '浏览…')
+            h('button', { className: 'dst-btn', onClick: pickTargetDir }, '浏览…')
+          ),
+          targetWsInfo && h('div', { style: { marginTop: 8, padding: '8px 10px', borderRadius: 8, background: 'rgba(79,140,255,.10)', fontSize: 12.5 } },
+            `已选已有工作区「${targetWsInfo.title || targetWsInfo.path}」（当前 ${targetWsInfo.sessionCount || 0} 条对话）：包内对话将直接并入该工作区，不会新建工作区，也不会覆盖该工作区已有的对话。`,
+            includeWorkspaceFiles && h('div', { className: 'dst-muted', style: { marginTop: 4 } },
+              conflictPolicy === 'skip'
+                ? '工作区文件：只补充包内新增的文件，本机已有同名文件保持不动。'
+                : (conflictPolicy === 'overwrite' ? '工作区文件：将覆盖本机同名文件（请确认后再导入）。' : '工作区文件：同名文件会自动改名（不会覆盖本机文件，但可能生成重复副本）。')
+            )
           ),
           (inspectInfo.sourceCwds || []).length > 1 && h('div', { style: { marginTop: 10 } },
-            h('div', { className: 'dst-muted', style: { marginBottom: 6 } }, '按原目录单独映射（留空则使用上面的主目录）：'),
-            inspectInfo.sourceCwds.map((cwd) => h('div', { key: cwd, className: 'dst-row', style: { marginBottom: 6 } },
-              h('span', { className: 'dst-mono dst-muted', style: { flex: '0 0 38%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: cwd }, cwd),
-              h('div', { className: 'dst-grow' },
-                h('input', { className: 'dst-input', placeholder: targetPath || '目标目录', value: perCwd[cwd] || '', onChange: (e) => setPerCwd({ ...perCwd, [cwd]: e.target.value }) })
-              )
-            ))
+            h('div', { className: 'dst-muted', style: { marginBottom: 6 } }, '按原目录单独映射（默认与上面的主目标相同；可为每个原目录单独选已有工作区或新目录）：'),
+            inspectInfo.sourceCwds.map((cwd) => {
+              const pick = perCwdPick[cwd] || '';
+              return h('div', { key: cwd, className: 'dst-row', style: { marginBottom: 6, alignItems: 'flex-start' } },
+                h('span', { className: 'dst-mono dst-muted', style: { flex: '0 0 38%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', paddingTop: 8 }, title: cwd }, cwd),
+                h('div', { className: 'dst-grow' },
+                  h('select', {
+                    className: 'dst-input',
+                    'aria-label': `原目录映射目标 ${cwd}`,
+                    value: pick,
+                    onChange: (e) => setPerCwdPick({ ...perCwdPick, [cwd]: e.target.value }),
+                    style: { cursor: 'pointer' },
+                  },
+                    h('option', { value: '' }, '与上方主目标相同'),
+                    workspaces.map((w) => h('option', { key: w.path, value: w.path }, `${w.title || w.path} — ${w.path}（${w.sessionCount || 0} 条对话）`)),
+                    h('option', { value: '__manual__' }, '手动输入其他目录…')
+                  ),
+                  pick === '__manual__' && h('input', { className: 'dst-input', style: { marginTop: 6 }, placeholder: '输入本机目录完整路径', value: perCwd[cwd] || '', onChange: (e) => setPerCwd({ ...perCwd, [cwd]: e.target.value }) })
+                )
+              );
+            })
           ),
           h('div', { className: 'dst-row', style: { marginTop: 14, gap: 20 } },
             h('label', { className: 'dst-row', style: { cursor: 'pointer', gap: 6 } },
@@ -490,7 +573,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dst-row', style: { marginTop: 16, justifyContent: 'flex-end' } },
             onDone && h('button', { className: 'dst-btn', onClick: onDone }, '取消'),
             h('button', { className: 'dst-btn dst-btn-pri', disabled: busy || !targetPath.trim(), onClick: runImport },
-              busy ? '正在导入…' : (isWorkspacePkg ? '恢复整个工作区' : '导入对话')
+              busy ? '正在导入…' : (targetWsInfo ? '导入到该工作区' : (isWorkspacePkg ? '恢复整个工作区' : '导入对话'))
             )
           )
         ),
@@ -500,7 +583,8 @@ window.__ModuleLoader__.load({
           h('div', null, `${(result.importedSessions || []).length ? '✅' : '⚠️'} ${result.mode === 'workspace' ? '工作区迁移包：' : ''}成功导入 ${(result.importedSessions || []).length} 条对话` +
             (result.attachmentsImported ? `、${result.attachmentsImported} 个附件` : '') +
             (result.workspaceFilesImported ? `、${result.workspaceFilesImported} 个工作区文件` : '') +
-            `。导入的对话无需重启即可点击打开。`),
+            (targetWsInfo ? `，已并入已有工作区「${targetWsInfo.title || targetWsInfo.path}」。` : '。') +
+            `导入的对话无需重启即可点击打开。`),
           (result.importedSessions || []).map((s) => h('div', { key: s.newId, className: 'dst-row', style: { justifyContent: 'space-between', marginTop: 6 } },
             h('span', null, s.title || s.newId),
             h('button', { className: 'dst-btn dst-btn-sm dst-btn-pri', onClick: () => openSession(s.newId) }, '打开对话 →')
