@@ -1,6 +1,6 @@
 # dsh-session-transfer（对话迁移）
 
-把一台电脑上的**单个或多个 DSH 对话**，或者**整个工作区（该工作区下全部对话 + 附件 + 工作区文件）**，打包成一个通用 `.zip` 文件，发给另一台电脑后**免关闭、免重启 DSH** 一键恢复为可点击继续聊的会话。图片与文件附件通过 DSH 官方 `attachments` 服务迁移，工作区文件按需打包并防覆盖解压。
+把一台电脑上的**单个或多个 DSH 对话**，或者**整个工作区（该工作区下全部对话 + 子智能体会话层级 + 附件 + 工作区文件）**，打包成一个通用 `.zip` 文件，发给另一台电脑后**免关闭、免重启 DSH** 一键恢复为可点击继续聊的会话。图片与文件附件通过 DSH 官方 `attachments` 服务迁移，工作区文件按需打包并防覆盖解压；对话里的子智能体会话会连同父子关系一起还原。
 
 ## 功能特性
 
@@ -17,8 +17,14 @@
   - 选中已有工作区后，目标目录自动填入该工作区路径并显示提示，主按钮变为「导入到该工作区」；服务端复用该工作区的登记（`workspaceRegistry.resolveByPath`），不会新建或重复登记工作区，也不会覆盖该工作区已有的对话（每条导入对话仍分配全新 Session ID 并挂到该工作区下）。
   - 并入已有工作区时，工作区文件默认切换为「保留本机已有文件并跳过」：只补充包内新增的文件，本机同名文件保持原样；仍可手动改成自动改名或覆盖。
   - 包内对话来自多个不同原目录时，每个原目录的映射行也升级为下拉选择：可分别映射到不同已有工作区、与主目标相同，或手动输入其他目录。
+- **子智能体层级完整迁移（v0.4.0 新增）**：
+  - 导出时自动带上所选对话的全部后代子智能体会话（子、孙……），即使只勾选父对话也会一并打包；迁移包 `manifest.json` 为每条会话记录 `parentSession`、`origin`、`delegationDepth`。不想自动附带时可传 `includeSubagents: false`（助手工具参数 `include_subagents: false`）。
+  - 导入时先为包内所有会话统一分配全新 Session ID，再按「父先子后」重建：子会话以 `parentSession`、`origin`、`delegationDepth` 写入会话头；父会话日志里的 `subagent/catalog`（`childId`）、`subagent-settled` 通知（`senderSessionId`）以及子会话里回指父会话的 `senderSessionId` 等跨会话引用，全部改写为新 ID。导入后父子层级、子智能体面板与通知关联随之还原，无需重启 DSH。
+  - 若只导出某个子会话本身（父会话不在包内），或父会话导入失败：该子会话会作为独立顶层对话导入并在结果 `warnings` 中提示；它自己的后代仍会挂在它下面，层级深度自动重算（`subagentLinkedCount` / `subagentPromotedCount` 给出统计）。
+  - 向后兼容：旧版（v0.3.0 及更早）生成的迁移包仍可正常导入，只是按扁平结构导入（`formatVersion` 仍为 1）。
 - **助手工具**：向模型注册 `session_export` 和 `session_import` 工具，直接对 AI 说「把当前对话导出成迁移包放到桌面」或「把这个迁移包导入到某个目录」也能完成。
   - `session_export` 新增 `workspace_path`（单个工作区路径）与 `workspace_paths`（多个工作区）参数；传工作区时无需再列 `session_ids`，默认附带工作区文件，导出的是工作区迁移包。
+  - `session_export` 的 `include_subagents`（默认 `true`）控制是否自动附带所选对话的全部后代子智能体会话；`session_import` 会自动还原包内记录的父子层级。
   - `session_import` 的 `target_path` 既可以是本机已有工作区的路径（并入该工作区），也可以是不存在的新目录（新建工作区）；并入已有工作区时建议传 `conflict_policy: "skip"` 保留本机同名文件。
 - **免重启热导入**：导入通过 `ctx.sessionData.create` 写入官方会话存储、通过 `ctx.attachments.saveImage/saveFile` 重新落盘附件、通过 `ctx.workspaceRegistry` 绑定工作区并调用 `ws.attachSession`。导入完成后刷新会话列表立即可见，点击「打开对话」即可继续对话。
 - **不覆盖本机任何现有会话**：每次导入都会为对话分配全新 Session ID，并重写日志内的会话 ID 与附件引用。
@@ -51,7 +57,7 @@ dsh plugin --profile web add github:<owner>/dsh-session-transfer
 ### 机器 A（导出）
 
 1. 打开左侧边栏的下载箭头图标「对话迁移」（或点对话右上角「分享/导出」，或右键某条会话选「导出/迁移此对话」）。
-2. 勾选要导出的对话；默认勾选「打包图片与文件附件」。如果还需要带走代码/文档文件，勾选「附带工作区文件」。
+2. 勾选要导出的对话（勾选父对话时会自动连同它的全部子智能体会话一起打包，导入后层级自动还原）；默认勾选「打包图片与文件附件」。如果还需要带走代码/文档文件，勾选「附带工作区文件」。
 3. 点击「打包并下载」，浏览器下载 `标题-迁移包.zip`（多选时为 `首标题等N个对话-迁移包.zip`）。把这个 `.zip` 通过微信、网盘、U 盘或 Git 发给另一台电脑即可。
 4. **或者更省事**：在顶部「按工作区一键打包」里选一个工作区，全部对话和文件会自动勾好，直接点「打包整个工作区并下载 (N)」，得到 `工作区名-工作区迁移包.zip`。
 
@@ -73,6 +79,7 @@ dsh plugin --profile web add github:<owner>/dsh-session-transfer
 
 ```text
 manifest.json            # kind="dsh-session-transfer", formatVersion=1, mode("workspace"|"sessions"), workspaceTargets, sessions, workspaces, attachments, workspaceFiles
+                         # sessions[] 每条含 id/title/cwd/createdAt/eventCount/agentPreset/parentSession/origin/delegationDepth（后三项 v0.4.0 起；旧包可缺省）
 sessions/0.json          # { id, events } 完整事件序列（可含 surfaceOp / sourceEventSeqs）
 attachments/0000-xxx.png # 原始附件字节
 workspace/<index>/<rel>  # 可选的工作区文件
@@ -82,9 +89,10 @@ workspace/<index>/<rel>  # 可选的工作区文件
 
 - 运行单元测试（零第三方依赖，Node 内置 `node:test`）：
   ```bash
-  node --test --test-isolation=none test/core.test.js test/zip.test.js test/workspace.test.js
+  node --test --test-isolation=none test/core.test.js test/zip.test.js test/workspace.test.js test/subagent.test.js
   ```
 - `test/workspace.test.js` 用内存 mock 的 DSH 服务验证工作区归组、`workspacePaths` 导出、工作区迁移包识别、恢复到新目录及重名不覆盖；并验证工作区包与普通对话包都能并入本机已有工作区（复用登记、不新建工作区、`skip` 策略保留本机同名文件、只补充新增文件）。
+- `test/subagent.test.js` 验证子智能体层级：只选父对话时自动带上全部后代（含孙级）；导入后父子会话头指向新 ID、层级深度正确、父日志的 `childId`/`senderSessionId` 与子日志回指父 ID 均被改写为新 ID；父会话不在包内或只导出子会话时，孤儿会话提升为顶层并给出提示、其后代深度自动重算；以及旧版无层级字段的迁移包仍按扁平结构导入。
 - `test/e2e.mjs` 使用两个隔离的 `DSH_HOME` Web 实例模拟跨机器导出→下载→检查→导入→校验事件/标题/附件哈希/工作区绑定；同时覆盖「按工作区一键打包 → 另一台机器恢复整个工作区」全链路。
 - `test/e2e_ui.py` 使用 Playwright 在真实浏览器中验证侧边栏入口、右上角按钮、弹窗导出下载与 UI 导入打开流程；并验证在导入页选择已有工作区后，对话并入该工作区、工作区总数不变、本机同名文件保持不变。
 

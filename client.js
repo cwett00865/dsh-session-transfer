@@ -276,7 +276,8 @@ window.__ModuleLoader__.load({
               h('input', { type: 'checkbox', className: 'dst-check', checked: includeWorkspaceFiles, onChange: (e) => setIncludeWorkspaceFiles(e.target.checked) }),
               '附带工作区文件（较大，默认不勾选）'
             )
-          )
+          ),
+          h('div', { className: 'dst-muted', style: { marginTop: 8, fontSize: 12 } }, '提示：导出父对话时会自动连同它的全部子智能体会话一起打包，导入后父子层级会自动还原。')
         ),
 
         compact && h('div', { style: { marginBottom: 12 } },
@@ -307,6 +308,7 @@ window.__ModuleLoader__.load({
           h('div', null, `✅ 已生成${result.summary?.mode === 'workspace' ? '工作区迁移包' : '迁移包'}并开始下载：${result.downloadName}（${fmtBytes(result.sizeBytes)}）`),
           h('div', { className: 'dst-muted', style: { marginTop: 4 } },
             `包含 ${result.summary?.sessionCount ?? '?'} 条对话（${result.summary?.eventCount ?? '?'} 条事件）、${result.summary?.attachmentCount ?? 0} 个附件` +
+            (result.summary?.subagentCount ? `，含 ${result.summary.subagentCount} 条子智能体会话（父子层级将一并还原）` : '') +
             (result.summary?.workspaceFileCount ? `、${result.summary.workspaceFileCount} 个工作区文件` : '')
           ),
           (result.summary?.skippedSessions || []).length > 0 && h('div', { className: 'dst-muted' },
@@ -480,7 +482,9 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dst-muted', style: { marginLeft: 8 } }, (inspectInfo.workspacePaths || []).join('、'))
             ),
             h('div', null, `包内共 ${inspectInfo.sessions?.length || 0} 条对话、${inspectInfo.attachmentCount || 0} 个附件（${fmtBytes(inspectInfo.attachmentBytes)}）` +
-              (inspectInfo.workspaceFileCount ? `、${inspectInfo.workspaceFileCount} 个工作区文件` : '')),
+              (inspectInfo.workspaceFileCount ? `、${inspectInfo.workspaceFileCount} 个工作区文件` : '') +
+              (inspectInfo.subagentCount ? `；含 ${inspectInfo.subagentCount} 条子智能体会话（将还原父子层级）` : '') +
+              (inspectInfo.detachedSubagentCount ? `；其中 ${inspectInfo.detachedSubagentCount} 条父会话不在包内，将作为独立对话导入` : '')),
             h('div', { style: { marginTop: 6 } },
               (inspectInfo.sessions || []).slice(0, 8).map((s, i) => h('div', { key: s.id || i, className: 'dst-row', style: { justifyContent: 'space-between', fontSize: 12 } },
                 h('span', null, `• ${s.title || s.id}`),
@@ -583,6 +587,7 @@ window.__ModuleLoader__.load({
           h('div', null, `${(result.importedSessions || []).length ? '✅' : '⚠️'} ${result.mode === 'workspace' ? '工作区迁移包：' : ''}成功导入 ${(result.importedSessions || []).length} 条对话` +
             (result.attachmentsImported ? `、${result.attachmentsImported} 个附件` : '') +
             (result.workspaceFilesImported ? `、${result.workspaceFilesImported} 个工作区文件` : '') +
+            (result.subagentLinkedCount ? `、${result.subagentLinkedCount} 条子智能体会话已还原到父会话` : '') +
             (targetWsInfo ? `，已并入已有工作区「${targetWsInfo.title || targetWsInfo.path}」。` : '。') +
             `导入的对话无需重启即可点击打开。`),
           (result.importedSessions || []).map((s) => h('div', { key: s.newId, className: 'dst-row', style: { justifyContent: 'space-between', marginTop: 6 } },

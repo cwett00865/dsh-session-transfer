@@ -198,7 +198,7 @@ function registerModelTools(toolCtx, service, rootCtx) {
 
   reg({
     name: 'session_export',
-    description: 'Export one or more DSH conversations into a portable ZIP migration package (with images/attachments, and optional workspace files). Use it when the user wants to share or move a conversation to another machine. Omit session_id to export the current session. Pass workspace_path (or workspace_paths) to export an entire workspace: every conversation in that workspace plus its files, producing a whole-workspace migration package.',
+    description: 'Export one or more DSH conversations into a portable ZIP migration package (with images/attachments, optional workspace files, and the subagent hierarchy). Use it when the user wants to share or move a conversation to another machine. Omit session_id to export the current session. Pass workspace_path (or workspace_paths) to export an entire workspace: every conversation in that workspace plus its files, producing a whole-workspace migration package. Descendant subagent sessions of exported conversations are bundled automatically so parent/child structure is restored on import (disable with include_subagents=false).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -207,6 +207,7 @@ function registerModelTools(toolCtx, service, rootCtx) {
         session_ids: { type: 'array', items: { type: 'string' }, description: 'Optional list of multiple session IDs to include in one package.' },
         workspace_path: { type: 'string', description: 'Local workspace directory path. When given, all conversations whose working directory is this workspace are exported as a whole-workspace migration package (workspace files included by default).' },
         workspace_paths: { type: 'array', items: { type: 'string' }, description: 'Optional list of multiple workspace directory paths to export together.' },
+        include_subagents: { type: 'boolean', description: 'Automatically include all descendant subagent sessions of the exported conversations so their hierarchy is restored on import (default true). Set false to export only the exact sessions selected.' },
         include_attachments: { type: 'boolean', description: 'Include image/file attachments (default true).' },
         include_workspace_files: { type: 'boolean', description: 'Also pack non-dependency workspace files (excludes .git, node_modules, build dirs; default false for plain session export, true for workspace export).' },
         output_dir: { type: 'string', description: 'Optional folder to save the ZIP into (default: OS temp dir).' },
@@ -231,6 +232,7 @@ function registerModelTools(toolCtx, service, rootCtx) {
         const r = await service.exportPackage({
           sessionIds: ids,
           workspacePaths: wsPaths,
+          includeSubagents: args?.include_subagents !== false,
           includeAttachments: args?.include_attachments !== false,
           includeWorkspaceFiles: args?.include_workspace_files === undefined ? wsPaths.length > 0 : Boolean(args?.include_workspace_files),
           outPath: outDir ? path.join(outDir, `session-transfer-${Date.now()}.zip`) : undefined,
@@ -242,7 +244,7 @@ function registerModelTools(toolCtx, service, rootCtx) {
             filePath: r.filePath,
             size: formatSize(r.sizeBytes),
             summary: r.summary,
-            hint: `把这个 .zip 文件发到另一台电脑，在对方 DSH 的「对话迁移」面板导入即可；也可让对方运行 session_import 工具并传入 file_path。${wsPaths.length ? '这是一个工作区迁移包：对方导入时指定新的目标目录即可恢复整个工作区（全部对话 + 工作区文件）。' : ''}`,
+            hint: `把这个 .zip 文件发到另一台电脑，在对方 DSH 的「对话迁移」面板导入即可；也可让对方运行 session_import 工具并传入 file_path。${wsPaths.length ? '这是一个工作区迁移包：对方导入时指定新的目标目录即可恢复整个工作区（全部对话 + 工作区文件）。' : ''}子智能体会话及其父子层级会一并还原；summary.subagentCount 为随包导出的子智能体会话数。`,
           }, null, 2),
         };
       } catch (err) {
@@ -253,7 +255,7 @@ function registerModelTools(toolCtx, service, rootCtx) {
 
   reg({
     name: 'session_import',
-    description: 'Import a DSH conversation migration ZIP package or a whole-workspace migration package (created by session_export or the Session Transfer panel) into a local workspace on this machine. Sessions appear in the sidebar without restarting DSH and are never overwritten (a fresh session ID is assigned). Pass target_path as the directory of an EXISTING local workspace to merge the imported sessions into it (the workspace is reused, not recreated; existing files are kept when conflict_policy is skip), or as a new directory to restore/create a workspace there. Call the workspaces API or inspect the sidebar to find existing workspace paths.',
+    description: 'Import a DSH conversation migration ZIP package or a whole-workspace migration package (created by session_export or the Session Transfer panel) into a local workspace on this machine. Sessions appear in the sidebar without restarting DSH and are never overwritten (fresh session IDs are assigned). Subagent sessions are re-linked to their imported parents with the new IDs, restoring the parent/child hierarchy; a subagent whose parent is not in the package is imported as a top-level conversation and reported in warnings. Pass target_path as the directory of an EXISTING local workspace to merge the imported sessions into it (the workspace is reused, not recreated; existing files are kept when conflict_policy is skip), or as a new directory to restore/create a workspace there. Call the workspaces API or inspect the sidebar to find existing workspace paths.',
     parameters: {
       type: 'object',
       additionalProperties: false,
