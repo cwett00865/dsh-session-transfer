@@ -46,14 +46,25 @@ window.__ModuleLoader__.load({
 .dst-menu-item:hover{background:rgba(128,128,128,.12);}
 `;
 
-    async function apiJson(action, body) {
+    async function apiJson(action, body, timeoutMs = 120000) {
       const isBin = body instanceof ArrayBuffer || ArrayBuffer.isView(body) || body instanceof Blob;
-      const res = await fetch(`${API}/${action}`, {
-        method: 'POST',
-        headers: isBin ? { 'Content-Type': 'application/zip' } : { 'Content-Type': 'application/json' },
-        body: isBin ? body : JSON.stringify(body || {}),
-        credentials: 'same-origin',
-      });
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl && timeoutMs ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      let res;
+      try {
+        res = await fetch(`${API}/${action}`, {
+          method: 'POST',
+          headers: isBin ? { 'Content-Type': 'application/zip' } : { 'Content-Type': 'application/json' },
+          body: isBin ? body : JSON.stringify(body || {}),
+          credentials: 'same-origin',
+          ...(ctrl ? { signal: ctrl.signal } : {}),
+        });
+      } catch (e) {
+        if (ctrl && ctrl.signal.aborted) throw new Error('请求超时，请点「刷新列表」重试（若多次超时请重启一次 DSH）');
+        throw e;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
       const data = await res.json().catch(() => null);
       if (!data) throw new Error(`请求失败 (HTTP ${res.status})`);
       if (!res.ok && data.ok === undefined) throw new Error(data.error || `HTTP ${res.status}`);
@@ -98,6 +109,9 @@ window.__ModuleLoader__.load({
       const { ctx, initialIds, onDone, compact } = props;
       const [sessions, setSessions] = React.useState([]);
       const [loading, setLoading] = React.useState(false);
+      const [workspaces, setWorkspaces] = React.useState([]);
+      const [wsLoading, setWsLoading] = React.useState(false);
+      const [workspacePath, setWorkspacePath] = React.useState('');
       const [query, setQuery] = React.useState('');
       const [selected, setSelected] = React.useState(() => new Set(initialIds || []));
       const [showSubagents, setShowSubagents] = React.useState(false);
@@ -109,11 +123,17 @@ window.__ModuleLoader__.load({
 
       const load = React.useCallback(async () => {
         setLoading(true); setError('');
+        setWsLoading(true);
         try {
-          const res = await apiJson('sessions', {});
+          const res = await apiJson('sessions', {}, 25000);
           setSessions(res.value?.sessions || []);
         } catch (e) { setError(e.message || String(e)); }
         finally { setLoading(false); }
+        try {
+          const wsRes = await apiJson('workspaces', {}, 25000);
+          if (wsRes.ok) setWorkspaces(wsRes.value?.workspaces || []);
+        } catch (e) { /* 旧版宿主没有工作区接口时忽略，仍可手动勾选对话 */ }
+        finally { setWsLoading(false); }
       }, []);
 
       React.useEffect(() => { load(); }, [load]);
@@ -133,6 +153,19 @@ window.__ModuleLoader__.load({
 
       const filteredIds = visible.map((s) => s.id);
       const allChecked = filteredIds.length > 0 && filteredIds.every((id) => selected.has(id));
+      const ws = workspaces.find((w) => w.path === workspacePath) || null;
+      const wholeWorkspace = !!(ws && Array.isArray(ws.sessionIds) && ws.sessionIds.length > 0 && ws.sessionIds.every((id) => selected.has(id)));
+
+      function pickWorkspace(p) {
+        const w = workspaces.find((x) => x.path === p);
+        if (!w) { setWorkspacePath(''); return; }
+        setWorkspacePath(w.path);
+        setSelected(new Set(w.sessionIds || []));
+        setQuery(w.path);
+        setShowSubagents(true);
+        setIncludeWorkspaceFiles(true);
+        setResult(null); setError('');
+      }
 
       function toggle(id) {
         setSelected((prev) => {
@@ -154,7 +187,10 @@ window.__ModuleLoader__.load({
         if (!ids.length) return;
         setBusy(true); setError(''); setResult(null);
         try {
-          const res = await apiJson('export', { sessionIds: ids, includeAttachments, includeWorkspaceFiles });
+          const res = await apiJson('export', {
+            sessionIds: ids, includeAttachments, includeWorkspaceFiles,
+            workspacePaths: wholeWorkspace ? [ws.path] : undefined,
+          });
           if (!res.ok) throw new Error(res.error || '导出失败');
           const v = res.value || {};
           const a = document.createElement('a');
@@ -177,6 +213,31 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dst-muted' }, '可勾选一条或多条对话；对话中引用的图片与文件附件会自动收集打包。')
             ),
             h('button', { className: 'dst-btn dst-btn-sm', onClick: load, disabled: loading }, loading ? '刷新中…' : '刷新列表')
+          ),
+          h('div', { style: { marginTop: 12, padding: '10px 12px', borderRadius: 8, background: 'rgba(128,128,128,.07)' } },
+            h('div', { className: 'dst-row', style: { gap: 10 } },
+              h('strong', { style: { whiteSpace: 'nowrap' } }, '按工作区一键打包'),
+              h('div', { className: 'dst-grow', style: { minWidth: 220 } },
+                h('select', {
+                  className: 'dst-input',
+                  'aria-label': '选择工作区',
+                  value: workspacePath,
+                  onChange: (e) => pickWorkspace(e.target.value),
+                  style: { cursor: 'pointer' },
+                },
+                  h('option', { value: '' }, wsLoading ? '正在读取本机工作区…' : `选择工作区（共 ${workspaces.length} 个）…`),
+                  workspaces.map((w) => h('option', { key: w.path, value: w.path }, `${w.title || w.path} — ${w.sessionCount} 条对话`))
+                )
+              ),
+              ws && h('button', { className: 'dst-btn dst-btn-sm', onClick: () => pickWorkspace(ws.path) }, '重新全选')
+            ),
+            h('div', { className: 'dst-muted', style: { marginTop: 6 } },
+              ws && ws.sessionCount === 0
+                ? `工作区「${ws.title || ws.path}」里暂时没有对话，无法打包。`
+                : (ws && wholeWorkspace
+                  ? `已选中工作区「${ws.title || ws.path}」的全部 ${ws.sessionCount} 条对话，并已勾选附带工作区文件：将生成「工作区迁移包」，对方导入后即可恢复整个工作区（对话 + 文件）。`
+                  : '选择一个工作区，即可一键勾选该工作区下的全部对话并附带工作区文件，生成工作区迁移包。')
+            )
           ),
           h('div', { className: 'dst-row', style: { marginTop: 12 } },
             h('div', { className: 'dst-grow' },
@@ -243,19 +304,22 @@ window.__ModuleLoader__.load({
 
         error && h('div', { className: 'dst-err' }, error),
         result && h('div', { className: 'dst-ok' },
-          h('div', null, `✅ 已生成迁移包并开始下载：${result.downloadName}（${fmtBytes(result.sizeBytes)}）`),
+          h('div', null, `✅ 已生成${result.summary?.mode === 'workspace' ? '工作区迁移包' : '迁移包'}并开始下载：${result.downloadName}（${fmtBytes(result.sizeBytes)}）`),
           h('div', { className: 'dst-muted', style: { marginTop: 4 } },
             `包含 ${result.summary?.sessionCount ?? '?'} 条对话（${result.summary?.eventCount ?? '?'} 条事件）、${result.summary?.attachmentCount ?? 0} 个附件` +
             (result.summary?.workspaceFileCount ? `、${result.summary.workspaceFileCount} 个工作区文件` : '')
           ),
           (result.summary?.skippedSessions || []).length > 0 && h('div', { className: 'dst-muted' },
             `另有 ${result.summary.skippedSessions.length} 条关联会话未能一并导出（不影响已打包内容）`),
-          h('div', { className: 'dst-muted', style: { marginTop: 4 } }, '把下载得到的 .zip 发给另一台电脑，在「对话迁移 → 导入」里选择即可恢复。')
+          h('div', { className: 'dst-muted', style: { marginTop: 4 } },
+            result.summary?.mode === 'workspace'
+              ? '把下载得到的 .zip 发给另一台电脑，在「对话迁移 → 导入迁移包」里选择即可恢复整个工作区；对方会看到「恢复整个工作区」的提示。'
+              : '把下载得到的 .zip 发给另一台电脑，在「对话迁移 → 导入」里选择即可恢复。')
         ),
         h('div', { className: 'dst-row', style: { marginTop: 14, justifyContent: 'flex-end' } },
           onDone && h('button', { className: 'dst-btn', onClick: onDone }, '关闭'),
           h('button', { className: 'dst-btn dst-btn-pri', disabled: busy || selected.size === 0, onClick: runExport },
-            busy ? '正在打包…' : `打包并下载 (${selected.size})`
+            busy ? '正在打包…' : (wholeWorkspace ? `打包整个工作区并下载 (${selected.size})` : `打包并下载 (${selected.size})`)
           )
         )
       );
@@ -286,11 +350,19 @@ window.__ModuleLoader__.load({
           const buf = await file.arrayBuffer();
           const res = await apiJson('inspect', buf);
           if (!res.ok) throw new Error(res.error || '无法识别迁移包');
+          const info = res.value.info || {};
           setFileName(file.name);
-          setInspectInfo(res.value.info);
+          setInspectInfo(info);
           setUploadToken(res.value.uploadToken);
-          if (!targetPath && res.value.info.sourceCwds?.length) {
-            setTargetPath(res.value.info.sourceCwds[0]);
+          if (!targetPath) {
+            if (info.mode === 'workspace') {
+              // 工作区迁移包：默认恢复到新目录（原目录若在本机已存在，则建议同级的「-导入」目录，避免覆盖原工作区）
+              const origPath = (info.workspacePaths && info.workspacePaths[0]) || info.sourceCwds?.[0] || '';
+              const wsInfo = (info.workspaces || []).find((w) => w.path === origPath) || (info.workspaces || [])[0];
+              if (origPath) setTargetPath(wsInfo && wsInfo.existsLocally ? `${origPath}-导入` : origPath);
+            } else if (info.sourceCwds?.length) {
+              setTargetPath(info.sourceCwds[0]);
+            }
           }
         } catch (e) { setError(e.message || String(e)); }
         finally { setBusy(false); }
@@ -340,6 +412,7 @@ window.__ModuleLoader__.load({
         try { ctx.get('uiWorkspace')?.openSession?.(id); } catch {}
       }
 
+      const isWorkspacePkg = inspectInfo?.mode === 'workspace';
       return h('div', null,
         h('div', { className: 'dst-card' },
           h('div', { className: 'dst-row', style: { justifyContent: 'space-between', marginBottom: 10 } },
@@ -354,10 +427,14 @@ window.__ModuleLoader__.load({
             onDrop: (e) => { e.preventDefault(); setDragOver(false); handleFile(e.dataTransfer.files?.[0]); },
           },
             h('div', null, busy && !inspectInfo ? '正在解析迁移包…' : '点击选择文件，或将 .zip 拖到这里'),
-            h('div', { className: 'dst-muted', style: { marginTop: 4 } }, '导入不会覆盖本机任何现有对话，始终创建全新会话。'),
+            h('div', { className: 'dst-muted', style: { marginTop: 4 } }, '支持「对话迁移包」与「工作区迁移包」；导入不会覆盖本机任何现有对话，始终创建全新会话。'),
             h('input', { ref: inputRef, type: 'file', accept: '.zip,application/zip', style: { display: 'none' }, onChange: (e) => handleFile(e.target.files?.[0]) })
           ),
           inspectInfo && h('div', { style: { marginTop: 12, padding: 12, borderRadius: 8, background: 'rgba(128,128,128,.07)' } },
+            isWorkspacePkg && h('div', { style: { marginBottom: 6 } },
+              h('span', { className: 'dst-tag', style: { background: 'rgba(79,140,255,.16)', color: 'var(--dsw-alias-brand-primary,#4f8cff)' } }, '工作区迁移包'),
+              h('span', { className: 'dst-muted', style: { marginLeft: 8 } }, (inspectInfo.workspacePaths || []).join('、'))
+            ),
             h('div', null, `包内共 ${inspectInfo.sessions?.length || 0} 条对话、${inspectInfo.attachmentCount || 0} 个附件（${fmtBytes(inspectInfo.attachmentBytes)}）` +
               (inspectInfo.workspaceFileCount ? `、${inspectInfo.workspaceFileCount} 个工作区文件` : '')),
             h('div', { style: { marginTop: 6 } },
@@ -371,9 +448,11 @@ window.__ModuleLoader__.load({
         ),
 
         inspectInfo && !result && h('div', { className: 'dst-card' },
-          h('div', null, h('strong', null, '2. 指定恢复位置（本机目录）')),
+          h('div', null, h('strong', null, isWorkspacePkg ? '2. 恢复整个工作区（选择本机存放目录）' : '2. 指定恢复位置（本机目录）')),
           h('div', { className: 'dst-muted', style: { margin: '4px 0 10px' } },
-            '默认把原工作目录的对话恢复到下方主目录。若包内对话来自多个不同原目录，可在下方单独为某个原目录指定映射目录。'),
+            isWorkspacePkg
+              ? '将把整个工作区的全部对话与工作区文件一起恢复到下方目录。默认目标是一个新目录（原目录已存在时自动建议「-导入」目录），不会覆盖原工作区；如需换位置可直接修改。'
+              : '默认把原工作目录的对话恢复到下方主目录。若包内对话来自多个不同原目录，可在下方单独为某个原目录指定映射目录。'),
           h('div', { className: 'dst-row' },
             h('div', { className: 'dst-grow' },
               h('input', { className: 'dst-input', value: targetPath, placeholder: '例如 D:\\work\\my-project', onChange: (e) => setTargetPath(e.target.value) })
@@ -411,14 +490,14 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dst-row', style: { marginTop: 16, justifyContent: 'flex-end' } },
             onDone && h('button', { className: 'dst-btn', onClick: onDone }, '取消'),
             h('button', { className: 'dst-btn dst-btn-pri', disabled: busy || !targetPath.trim(), onClick: runImport },
-              busy ? '正在导入…' : '导入对话'
+              busy ? '正在导入…' : (isWorkspacePkg ? '恢复整个工作区' : '导入对话')
             )
           )
         ),
 
         error && h('div', { className: 'dst-err' }, error),
         result && h('div', { className: result.ok || (result.importedSessions || []).length ? 'dst-ok' : 'dst-err' },
-          h('div', null, `${(result.importedSessions || []).length ? '✅' : '⚠️'} 成功导入 ${(result.importedSessions || []).length} 条对话` +
+          h('div', null, `${(result.importedSessions || []).length ? '✅' : '⚠️'} ${result.mode === 'workspace' ? '工作区迁移包：' : ''}成功导入 ${(result.importedSessions || []).length} 条对话` +
             (result.attachmentsImported ? `、${result.attachmentsImported} 个附件` : '') +
             (result.workspaceFilesImported ? `、${result.workspaceFilesImported} 个工作区文件` : '') +
             `。导入的对话无需重启即可点击打开。`),

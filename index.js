@@ -51,15 +51,22 @@ export function apply(ctx) {
 
         if (action === 'sessions' && (req.method === 'GET' || req.method === 'POST')) {
           const list = await service.listSessionsForPicker();
-          return writeJson(res, 200, { ok: true, value: { sessions: list } });
+          return writeJson(res, 200, { ok: true, value: { sessions: list, apiV: 2 } });
+        }
+
+        if (action === 'workspaces' && (req.method === 'GET' || req.method === 'POST')) {
+          const workspaces = await service.listWorkspaces();
+          return writeJson(res, 200, { ok: true, value: { workspaces, apiV: 2 } });
         }
 
         if (action === 'export' && req.method === 'POST') {
           const body = await readJsonBody(req);
+          const workspacePaths = Array.isArray(body.workspacePaths) ? body.workspacePaths : (body.workspacePath ? [body.workspacePath] : []);
           const result = await service.exportPackage({
             sessionIds: Array.isArray(body.sessionIds) ? body.sessionIds : (body.sessionId ? [body.sessionId] : []),
+            workspacePaths,
             includeAttachments: body.includeAttachments !== false,
-            includeWorkspaceFiles: Boolean(body.includeWorkspaceFiles),
+            includeWorkspaceFiles: body.includeWorkspaceFiles === undefined ? workspacePaths.length > 0 : Boolean(body.includeWorkspaceFiles),
           });
           pruneMaps();
           const token = crypto.randomUUID();
@@ -191,15 +198,17 @@ function registerModelTools(toolCtx, service, rootCtx) {
 
   reg({
     name: 'session_export',
-    description: 'Export one or more DSH conversations into a portable ZIP migration package (with images/attachments, and optional workspace files). Use it when the user wants to share or move a conversation to another machine. Omit session_id to export the current session.',
+    description: 'Export one or more DSH conversations into a portable ZIP migration package (with images/attachments, and optional workspace files). Use it when the user wants to share or move a conversation to another machine. Omit session_id to export the current session. Pass workspace_path (or workspace_paths) to export an entire workspace: every conversation in that workspace plus its files, producing a whole-workspace migration package.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         session_id: { type: 'string', description: 'Session ID to export. Omit for the current conversation.' },
         session_ids: { type: 'array', items: { type: 'string' }, description: 'Optional list of multiple session IDs to include in one package.' },
+        workspace_path: { type: 'string', description: 'Local workspace directory path. When given, all conversations whose working directory is this workspace are exported as a whole-workspace migration package (workspace files included by default).' },
+        workspace_paths: { type: 'array', items: { type: 'string' }, description: 'Optional list of multiple workspace directory paths to export together.' },
         include_attachments: { type: 'boolean', description: 'Include image/file attachments (default true).' },
-        include_workspace_files: { type: 'boolean', description: 'Also pack non-dependency workspace files (excludes .git, node_modules, build dirs; default false).' },
+        include_workspace_files: { type: 'boolean', description: 'Also pack non-dependency workspace files (excludes .git, node_modules, build dirs; default false for plain session export, true for workspace export).' },
         output_dir: { type: 'string', description: 'Optional folder to save the ZIP into (default: OS temp dir).' },
       },
     },
@@ -207,16 +216,23 @@ function registerModelTools(toolCtx, service, rootCtx) {
     async execute(args, exec) {
       try {
         const currentId = exec?.agent?.session?.id || exec?.agent?.id || exec?.sessionId;
-        const ids = Array.isArray(args?.session_ids) && args.session_ids.length
+        const wsPaths = Array.isArray(args?.workspace_paths) && args.workspace_paths.length
+          ? args.workspace_paths.map(String).filter(Boolean)
+          : (args?.workspace_path ? [String(args.workspace_path)] : []);
+        const explicitIds = Array.isArray(args?.session_ids) && args.session_ids.length
           ? args.session_ids.map(String)
-          : [String(args?.session_id || currentId || '')].filter(Boolean);
-        if (!ids.length) return { text: JSON.stringify({ ok: false, error: '未能确定要导出的会话 ID，请明确传入 session_id' }) };
+          : (args?.session_id ? [String(args.session_id)] : []);
+        const ids = wsPaths.length
+          ? explicitIds
+          : (explicitIds.length ? explicitIds : [String(currentId || '')].filter(Boolean));
+        if (!ids.length && !wsPaths.length) return { text: JSON.stringify({ ok: false, error: '未能确定要导出的会话 ID，请明确传入 session_id 或 workspace_path' }) };
         const outDir = args?.output_dir ? path.resolve(String(args.output_dir)) : undefined;
         if (outDir) await fs.mkdir(outDir, { recursive: true });
         const r = await service.exportPackage({
           sessionIds: ids,
+          workspacePaths: wsPaths,
           includeAttachments: args?.include_attachments !== false,
-          includeWorkspaceFiles: Boolean(args?.include_workspace_files),
+          includeWorkspaceFiles: args?.include_workspace_files === undefined ? wsPaths.length > 0 : Boolean(args?.include_workspace_files),
           outPath: outDir ? path.join(outDir, `session-transfer-${Date.now()}.zip`) : undefined,
           signal: exec?.signal,
         });
@@ -226,7 +242,7 @@ function registerModelTools(toolCtx, service, rootCtx) {
             filePath: r.filePath,
             size: formatSize(r.sizeBytes),
             summary: r.summary,
-            hint: `把这个 .zip 文件发到另一台电脑，在对方 DSH 的「对话迁移」面板导入即可；也可让对方运行 session_import 工具并传入 file_path。`,
+            hint: `把这个 .zip 文件发到另一台电脑，在对方 DSH 的「对话迁移」面板导入即可；也可让对方运行 session_import 工具并传入 file_path。${wsPaths.length ? '这是一个工作区迁移包：对方导入时指定新的目标目录即可恢复整个工作区（全部对话 + 工作区文件）。' : ''}`,
           }, null, 2),
         };
       } catch (err) {
@@ -237,7 +253,7 @@ function registerModelTools(toolCtx, service, rootCtx) {
 
   reg({
     name: 'session_import',
-    description: 'Import a DSH conversation migration ZIP package (created by session_export or the Session Transfer panel) into a local workspace directory on this machine. Sessions appear in the sidebar without restarting DSH and are never overwritten (a fresh session ID is assigned).',
+    description: 'Import a DSH conversation migration ZIP package or a whole-workspace migration package (created by session_export or the Session Transfer panel) into a local workspace directory on this machine. Sessions appear in the sidebar without restarting DSH and are never overwritten (a fresh session ID is assigned). For a whole-workspace package, pass target_path as the new directory to restore the workspace into.',
     parameters: {
       type: 'object',
       additionalProperties: false,

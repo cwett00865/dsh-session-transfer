@@ -258,6 +258,73 @@ try {
   const listB = await http(portB, 'GET', '/session-transfer/api/sessions');
   assert.ok(listB.value.sessions.some((s) => s.id === in1.newId), 'imported session immediately visible in sessionQuery list');
 
+  // ===== Whole-workspace mode: one-click group listing -> export workspace -> restore on B =====
+  const wsListA = await http(portA, 'GET', '/session-transfer/api/workspaces');
+  assert.equal(wsListA.ok, true, 'workspaces endpoint ok: ' + JSON.stringify(wsListA));
+  const wsAEntry = wsListA.value.workspaces.find((w) => path.resolve(w.path).toLowerCase() === path.resolve(wsA).toLowerCase());
+  assert.ok(wsAEntry, 'seeded workspace A listed');
+  assert.equal(wsAEntry.registered, true, 'workspace A is registered');
+  assert.deepEqual(wsAEntry.sessionIds, [s1Id], 'workspace A group contains exactly its own session');
+  assert.equal(wsAEntry.sessionCount, 1);
+  const wsBEntry = wsListA.value.workspaces.find((w) => path.resolve(w.path).toLowerCase() === path.resolve(wsB).toLowerCase());
+  assert.ok(wsBEntry && wsBEntry.sessionCount === 1 && wsBEntry.sessionIds[0] === s2Id, 'workspace B group is independent');
+  console.log('[e2e] workspaces on A:', wsListA.value.workspaces.map((w) => `${w.title}(${w.sessionCount})`).join(', '));
+
+  // Export by workspacePaths only (no explicit session ids) — the server resolves every session in the workspace.
+  const wsExp = await http(portA, 'POST', '/session-transfer/api/export', {
+    workspacePaths: [wsA], includeAttachments: false, includeWorkspaceFiles: true,
+  });
+  assert.equal(wsExp.ok, true, 'workspace export ok: ' + JSON.stringify(wsExp));
+  assert.equal(wsExp.value.summary.mode, 'workspace');
+  assert.equal(wsExp.value.summary.sessionCount, 1, 'only workspace A session packed');
+  assert.equal(wsExp.value.summary.workspaceFileCount, 1, 'only src/hello.txt packed (node_modules/.git excluded)');
+  assert.ok(wsExp.value.downloadName.includes('工作区迁移包'), 'download name marks workspace package: ' + wsExp.value.downloadName);
+  const wsUrl = new URL(wsExp.value.downloadUrl, `http://127.0.0.1:${portA}`);
+  const wsDl = await http(portA, 'GET', wsUrl.pathname + wsUrl.search);
+  assert.equal(wsDl.httpStatus, 200);
+  console.log('[e2e] workspace package downloaded:', wsExp.value.downloadName, wsDl.buf.length, 'bytes');
+
+  // Machine B inspects: recognized as workspace package with source workspace path.
+  const wsIns = await http(portB, 'POST', '/session-transfer/api/inspect', wsDl.buf, true);
+  assert.equal(wsIns.ok, true, 'workspace inspect ok: ' + JSON.stringify(wsIns));
+  assert.equal(wsIns.value.info.mode, 'workspace');
+  assert.deepEqual(wsIns.value.info.workspacePaths.map((p) => path.resolve(p).toLowerCase()), [path.resolve(wsA).toLowerCase()]);
+  assert.equal(wsIns.value.info.sessions.length, 1);
+  assert.equal(wsIns.value.info.workspaceFileCount, 1);
+  assert.equal(wsIns.value.info.workspacePaths.length, 1);
+
+  // Restore into a fresh directory on B (default target for workspace packages when source path does not exist locally).
+  const destWhole = path.join(runRoot, 'restored-workspace-alpha');
+  const wsImpRes = await http(portB, 'POST', '/session-transfer/api/import', {
+    uploadToken: wsIns.value.uploadToken,
+    targetPath: destWhole,
+    includeAttachments: false,
+    includeWorkspaceFiles: true,
+    conflictPolicy: 'rename',
+  });
+  assert.equal(wsImpRes.ok, true, 'workspace import ok: ' + JSON.stringify(wsImpRes));
+  const wsImp = wsImpRes.value;
+  assert.equal(wsImp.mode, 'workspace');
+  assert.equal(wsImp.importedSessions.length, 1);
+  assert.equal(wsImp.sessionFailures.length, 0);
+  assert.equal(wsImp.workspaceFilesImported, 1);
+  assert.equal(wsImp.workspaceFilesSkipped, 0);
+  const inWhole = wsImp.importedSessions[0];
+  assert.equal(inWhole.oldId, s1Id);
+  assert.notEqual(inWhole.newId, s1Id);
+  assert.equal(path.resolve(inWhole.cwd).toLowerCase(), path.resolve(destWhole).toLowerCase(), 'restored session cwd points at the new workspace dir');
+  assert.equal(await fs.readFile(path.join(destWhole, 'src', 'hello.txt'), 'utf8'), 'HELLO-FROM-ALPHA-WORKSPACE');
+  assert.equal(existsSync(path.join(destWhole, 'node_modules')), false, 'node_modules not restored');
+  assert.equal(existsSync(path.join(destWhole, '.git')), false, '.git not restored');
+  const vWhole = (await http(portB, 'POST', '/dst-fixture/verify', { sessionId: inWhole.newId })).value;
+  assert.equal(vWhole.eventCount, expected.eventCount1, 'restored workspace session keeps all events');
+  assert.equal(vWhole.titles.includes('迁移测试主对话'), true, 'restored workspace session keeps its title');
+  assert.equal(vWhole.wsExists && vWhole.wsHasSession, true, 'restored workspace session attached to registry workspace on B');
+  const wsListB = await http(portB, 'GET', '/session-transfer/api/workspaces');
+  const restoredEntry = wsListB.value.workspaces.find((w) => path.resolve(w.path).toLowerCase() === path.resolve(destWhole).toLowerCase());
+  assert.ok(restoredEntry && restoredEntry.sessionIds.includes(inWhole.newId), 'restored workspace appears in B workspace list with the imported session');
+  console.log('[e2e] workspace restore on B OK:', { dir: destWhole, newSession: inWhole.newId, files: wsImp.workspaceFilesImported });
+
   // Error handling checks on B: invalid upload rejected gracefully
   const badInspect = await http(portB, 'POST', '/session-transfer/api/inspect', Buffer.from('not a zip'), true);
   assert.equal(badInspect.ok, false, 'invalid zip returns structured ok:false');
