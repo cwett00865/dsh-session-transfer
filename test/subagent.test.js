@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createTransferService } from '../lib/service.js';
 import { writeZipFile } from '../lib/zip.js';
+import { isAuxiliarySession } from '../lib/core.js';
 
 async function makeFixture() {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'dst-subagent-test-'));
@@ -79,6 +80,16 @@ test('exporting a parent conversation automatically bundles all descendant subag
   const fx = await makeFixture();
   try {
     const svc = createTransferService(fx.ctx);
+    // Sidebar/workspace listings must count only independent conversations; hidden subagents are reported separately.
+    const listed = await svc.listWorkspaces();
+    const alpha = listed.find((w) => w.path === fx.wsA);
+    const beta = listed.find((w) => w.path === fx.wsB);
+    assert.equal(alpha.sessionCount, 1);
+    assert.equal(alpha.subagentCount, 2);
+    assert.deepEqual(alpha.sessionIds, ['parent-1']);
+    assert.equal(beta.sessionCount, 1);
+    assert.equal(beta.subagentCount, 1);
+    assert.deepEqual(beta.sessionIds, ['other-root']);
     const outPath = path.join(fx.root, 'parent.zip');
     const r = await svc.exportPackage({ sessionIds: ['parent-1'], includeAttachments: false, outPath });
     assert.equal(r.summary.mode, 'sessions');
@@ -106,9 +117,34 @@ test('exporting a parent conversation automatically bundles all descendant subag
     assert.equal(single.summary.sessionCount, 1);
     assert.equal(single.summary.autoIncludedSubagentCount, 0);
     assert.equal(svc.inspectPackage(await fsp.readFile(single.filePath)).subagentCount, 0);
+
+    // "Only independent conversations": a workspace export leaves out every subagent/side session.
+    const onlyRoots = await svc.exportPackage({ workspacePaths: [fx.wsA], includeAttachments: false, includeSubagents: false, outPath: path.join(fx.root, 'roots-only.zip') });
+    assert.equal(onlyRoots.summary.sessionCount, 1);
+    assert.equal(onlyRoots.summary.subagentCount, 0);
+    assert.equal(onlyRoots.summary.excludedSubagentCount, 0);
+    assert.equal(onlyRoots.summary.includeSubagents, false);
+    const rootsInfo = svc.inspectPackage(await fsp.readFile(onlyRoots.filePath));
+    assert.equal(rootsInfo.subagentCount, 0);
+    assert.equal(rootsInfo.conversationCount, 1);
+    assert.deepEqual(rootsInfo.sessions.map((s) => s.id), ['parent-1']);
+
+    // Explicitly selecting only a subagent while in roots-only mode is refused with a clear message.
+    await assert.rejects(
+      svc.exportPackage({ sessionIds: ['child-1'], includeAttachments: false, includeSubagents: false, outPath: path.join(fx.root, 'only-child.zip') }),
+      /只导出独立对话/,
+    );
   } finally {
     await fsp.rm(fx.root, { recursive: true, force: true });
   }
+});
+
+test('auxiliary classification keeps rewind forks independent while side/subagent sessions stay hidden', () => {
+  assert.equal(isAuxiliarySession({ origin: 'subagent', parentSession: 'p' }), true);
+  assert.equal(isAuxiliarySession({ origin: 'side', parentSession: 'p' }), true);
+  assert.equal(isAuxiliarySession({ parentSession: 'p' }), true);
+  assert.equal(isAuxiliarySession({ origin: 'rewind', parentSession: 'p' }), false);
+  assert.equal(isAuxiliarySession({ id: 'root' }), false);
 });
 
 test('importing a workspace package restores subagent hierarchy with fresh ids and rewrites cross-session references', async () => {
@@ -129,6 +165,8 @@ test('importing a workspace package restores subagent hierarchy with fresh ids a
     assert.equal(imp.sessionFailures.length, 0);
     assert.equal(imp.subagentLinkedCount, 2);
     assert.equal(imp.subagentPromotedCount, 0);
+    assert.equal(imp.subagentDetachedCount, 0);
+    assert.equal(imp.conversationCount, 1);
     assert.deepEqual(imp.warnings, []);
 
     const byOld = new Map(imp.importedSessions.map((s) => [s.oldId, s]));
@@ -189,7 +227,7 @@ test('importing a workspace package restores subagent hierarchy with fresh ids a
   }
 });
 
-test('subagent whose parent is not in the package is promoted to a top-level conversation with a warning', async () => {
+test('subagent whose parent is not in the package stays a hidden subagent with its original depth', async () => {
   const fx = await makeFixture();
   try {
     const svc = createTransferService(fx.ctx);
@@ -208,19 +246,23 @@ test('subagent whose parent is not in the package is promoted to a top-level con
     assert.equal(imp.ok, true);
     assert.equal(imp.importedSessions.length, 1);
     assert.equal(imp.subagentLinkedCount, 0);
-    assert.equal(imp.subagentPromotedCount, 1);
-    assert.equal(imp.importedSessions[0].promotedToRoot, true);
-    assert.equal(imp.importedSessions[0].isSubagent, false);
+    assert.equal(imp.subagentDetachedCount, 1);
+    assert.equal(imp.subagentPromotedCount, 0);
+    assert.equal(imp.conversationCount, 0);
+    assert.equal(imp.importedSessions[0].promotedToRoot, false);
+    assert.equal(imp.importedSessions[0].isSubagent, true);
     assert.equal(imp.importedSessions[0].parentNewId, null);
+    assert.equal(imp.importedSessions[0].delegationDepth, 1);
     assert.equal(imp.warnings.length, 1);
     assert.match(imp.warnings[0], /子智能体/);
-    assert.match(imp.warnings[0], /独立对话/);
+    assert.match(imp.warnings[0], /隐藏/);
+    assert.doesNotMatch(imp.warnings[0], /作为独立对话/);
 
     const c = fx.created[0];
     assert.equal(path.resolve(c.meta.cwd), path.resolve(target));
     assert.equal('parentSession' in c.meta, false);
-    assert.equal('origin' in c.meta, false);
-    assert.equal('delegationDepth' in c.meta, false);
+    assert.equal(c.meta.origin, 'subagent');
+    assert.equal(c.meta.delegationDepth, 1);
     // No mapping exists for a parent outside the package, so the stale reference is left untouched.
     assert.equal(c.events[1].data.source.senderSessionId, 'missing-parent');
   } finally {
@@ -228,7 +270,7 @@ test('subagent whose parent is not in the package is promoted to a top-level con
   }
 });
 
-test('exporting a subagent itself keeps its own descendants and re-bases their depth after promotion', async () => {
+test('exporting a subagent itself keeps its own descendants, original depths and hidden identity', async () => {
   const fx = await makeFixture();
   try {
     const svc = createTransferService(fx.ctx);
@@ -241,25 +283,29 @@ test('exporting a subagent itself keeps its own descendants and re-bases their d
     const imp = await svc.importPackage(await fsp.readFile(r.filePath), { targetPath: path.join(fx.root, 'restored-child'), includeAttachments: false });
     assert.equal(imp.importedSessions.length, 2);
     assert.equal(imp.subagentLinkedCount, 1);
-    assert.equal(imp.subagentPromotedCount, 1);
+    assert.equal(imp.subagentDetachedCount, 1);
+    assert.equal(imp.subagentPromotedCount, 0);
+    assert.equal(imp.conversationCount, 0);
     const byOld = new Map(imp.importedSessions.map((s) => [s.oldId, s]));
-    assert.equal(byOld.get('child-1').promotedToRoot, true);
+    assert.equal(byOld.get('child-1').promotedToRoot, false);
+    assert.equal(byOld.get('child-1').isSubagent, true);
     assert.equal(byOld.get('child-1').parentNewId, null);
-    assert.equal(byOld.get('child-1').delegationDepth, 0);
+    assert.equal(byOld.get('child-1').delegationDepth, 1);
     assert.equal(byOld.get('grandchild-1').parentNewId, byOld.get('child-1').newId);
-    assert.equal(byOld.get('grandchild-1').delegationDepth, 1);
+    assert.equal(byOld.get('grandchild-1').delegationDepth, 2);
 
     const createdById = new Map(fx.created.map((c) => [c.id, c]));
-    const promoted = createdById.get(byOld.get('child-1').newId);
-    assert.equal('parentSession' in promoted.meta, false);
-    assert.equal('origin' in promoted.meta, false);
-    assert.equal('delegationDepth' in promoted.meta, false);
+    const detached = createdById.get(byOld.get('child-1').newId);
+    assert.equal('parentSession' in detached.meta, false);
+    assert.equal(detached.meta.origin, 'subagent');
+    assert.equal(detached.meta.delegationDepth, 1);
     const grand = createdById.get(byOld.get('grandchild-1').newId);
     assert.equal(grand.meta.parentSession, byOld.get('child-1').newId);
     assert.equal(grand.meta.origin, 'subagent');
-    assert.equal(grand.meta.delegationDepth, 1);
+    assert.equal(grand.meta.delegationDepth, 2);
     assert.equal(grand.events[1].data.source.senderSessionId, byOld.get('child-1').newId);
     assert.equal(imp.warnings.length, 1);
+    assert.match(imp.warnings[0], /隐藏/);
   } finally {
     await fsp.rm(fx.root, { recursive: true, force: true });
   }

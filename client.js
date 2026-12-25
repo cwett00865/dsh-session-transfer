@@ -115,6 +115,7 @@ window.__ModuleLoader__.load({
       const [query, setQuery] = React.useState('');
       const [selected, setSelected] = React.useState(() => new Set(initialIds || []));
       const [showSubagents, setShowSubagents] = React.useState(false);
+      const [primaryOnly, setPrimaryOnly] = React.useState(true);
       const [includeAttachments, setIncludeAttachments] = React.useState(true);
       const [includeWorkspaceFiles, setIncludeWorkspaceFiles] = React.useState(false);
       const [busy, setBusy] = React.useState(false);
@@ -141,7 +142,8 @@ window.__ModuleLoader__.load({
         if (initialIds && initialIds.length) setSelected(new Set(initialIds));
       }, [JSON.stringify(initialIds || [])]);
 
-      const isSub = (s) => (s.origin && s.origin !== 'rewind') || !!s.parentSession;
+      const isSub = (s) => s.origin === 'subagent' || s.origin === 'side' || (!s.origin && !!s.parentSession);
+      const sessionById = React.useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions]);
       const visible = React.useMemo(() => {
         const q = query.trim().toLowerCase();
         return sessions.filter((s) => {
@@ -153,6 +155,10 @@ window.__ModuleLoader__.load({
 
       const filteredIds = visible.map((s) => s.id);
       const allChecked = filteredIds.length > 0 && filteredIds.every((id) => selected.has(id));
+      // "只导出独立对话" also filters the outgoing selection, so hidden subagents can never slip in.
+      const exportIds = primaryOnly
+        ? [...selected].filter((id) => { const s = sessionById.get(id); return !s || !isSub(s); })
+        : [...selected];
       const ws = workspaces.find((w) => w.path === workspacePath) || null;
       const wholeWorkspace = !!(ws && Array.isArray(ws.sessionIds) && ws.sessionIds.length > 0 && ws.sessionIds.every((id) => selected.has(id)));
 
@@ -162,7 +168,7 @@ window.__ModuleLoader__.load({
         setWorkspacePath(w.path);
         setSelected(new Set(w.sessionIds || []));
         setQuery(w.path);
-        setShowSubagents(true);
+        setShowSubagents(!primaryOnly);
         setIncludeWorkspaceFiles(true);
         setResult(null); setError('');
       }
@@ -183,12 +189,17 @@ window.__ModuleLoader__.load({
       }
 
       async function runExport() {
-        const ids = [...selected];
-        if (!ids.length) return;
+        const ids = exportIds;
+        if (!ids.length) {
+          setResult(null);
+          setError('当前勾选的只有子智能体会话；已开启「只导出独立对话」，请勾选独立对话，或取消该选项后再导出。');
+          return;
+        }
         setBusy(true); setError(''); setResult(null);
         try {
           const res = await apiJson('export', {
             sessionIds: ids, includeAttachments, includeWorkspaceFiles,
+            includeSubagents: !primaryOnly,
             workspacePaths: wholeWorkspace ? [ws.path] : undefined,
           });
           if (!res.ok) throw new Error(res.error || '导出失败');
@@ -226,7 +237,7 @@ window.__ModuleLoader__.load({
                   style: { cursor: 'pointer' },
                 },
                   h('option', { value: '' }, wsLoading ? '正在读取本机工作区…' : `选择工作区（共 ${workspaces.length} 个）…`),
-                  workspaces.map((w) => h('option', { key: w.path, value: w.path }, `${w.title || w.path} — ${w.sessionCount} 条对话`))
+                  workspaces.map((w) => h('option', { key: w.path, value: w.path }, `${w.title || w.path} — ${w.sessionCount} 个独立对话${w.subagentCount ? `（另有 ${w.subagentCount} 条子智能体）` : ''}`))
                 )
               ),
               ws && h('button', { className: 'dst-btn dst-btn-sm', onClick: () => pickWorkspace(ws.path) }, '重新全选')
@@ -235,7 +246,7 @@ window.__ModuleLoader__.load({
               ws && ws.sessionCount === 0
                 ? `工作区「${ws.title || ws.path}」里暂时没有对话，无法打包。`
                 : (ws && wholeWorkspace
-                  ? `已选中工作区「${ws.title || ws.path}」的全部 ${ws.sessionCount} 条对话，并已勾选附带工作区文件：将生成「工作区迁移包」，对方导入后即可恢复整个工作区（对话 + 文件）。`
+                  ? `已选中工作区「${ws.title || ws.path}」的全部 ${ws.sessionCount} 个独立对话${ws.subagentCount ? `（另有 ${ws.subagentCount} 条子智能体${primaryOnly ? '，当前不导出' : '，将一并导出'}）` : ''}，并已勾选附带工作区文件：将生成「工作区迁移包」，对方导入后即可恢复整个工作区（对话 + 文件）。`
                   : '选择一个工作区，即可一键勾选该工作区下的全部对话并附带工作区文件，生成工作区迁移包。')
             )
           ),
@@ -268,6 +279,13 @@ window.__ModuleLoader__.load({
             ))
           ),
           h('div', { className: 'dst-row', style: { marginTop: 14, gap: 20 } },
+            h('label', { className: 'dst-row', style: { cursor: 'pointer', gap: 6, fontWeight: 600 } },
+              h('input', {
+                type: 'checkbox', className: 'dst-check', checked: primaryOnly,
+                onChange: (e) => { const checked = e.target.checked; setPrimaryOnly(checked); if (!checked) setShowSubagents(true); },
+              }),
+              '只导出独立对话（不含子智能体）'
+            ),
             h('label', { className: 'dst-row', style: { cursor: 'pointer', gap: 6 } },
               h('input', { type: 'checkbox', className: 'dst-check', checked: includeAttachments, onChange: (e) => setIncludeAttachments(e.target.checked) }),
               '打包图片与文件附件'
@@ -277,7 +295,10 @@ window.__ModuleLoader__.load({
               '附带工作区文件（较大，默认不勾选）'
             )
           ),
-          h('div', { className: 'dst-muted', style: { marginTop: 8, fontSize: 12 } }, '提示：导出父对话时会自动连同它的全部子智能体会话一起打包，导入后父子层级会自动还原。')
+          h('div', { className: 'dst-muted', style: { marginTop: 8, fontSize: 12 } },
+            primaryOnly
+              ? '当前只导出独立对话：子智能体、旁支会话不会进入迁移包，对方导入后看到的对话数与这里一致。'
+              : '当前会连同子智能体一起打包：导出父对话时会自动带上它的全部后代，导入后父子层级会自动还原。')
         ),
 
         compact && h('div', { style: { marginBottom: 12 } },
@@ -293,6 +314,13 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'dst-row', style: { gap: 16, marginBottom: 8 } },
             h('label', { className: 'dst-row', style: { cursor: 'pointer', gap: 6 } },
+              h('input', {
+                type: 'checkbox', className: 'dst-check', checked: primaryOnly,
+                onChange: (e) => { const checked = e.target.checked; setPrimaryOnly(checked); if (!checked) setShowSubagents(true); },
+              }),
+              '只导出独立对话'
+            ),
+            h('label', { className: 'dst-row', style: { cursor: 'pointer', gap: 6 } },
               h('input', { type: 'checkbox', className: 'dst-check', checked: includeAttachments, onChange: (e) => setIncludeAttachments(e.target.checked) }),
               '图片与附件'
             ),
@@ -307,8 +335,9 @@ window.__ModuleLoader__.load({
         result && h('div', { className: 'dst-ok' },
           h('div', null, `✅ 已生成${result.summary?.mode === 'workspace' ? '工作区迁移包' : '迁移包'}并开始下载：${result.downloadName}（${fmtBytes(result.sizeBytes)}）`),
           h('div', { className: 'dst-muted', style: { marginTop: 4 } },
-            `包含 ${result.summary?.sessionCount ?? '?'} 条对话（${result.summary?.eventCount ?? '?'} 条事件）、${result.summary?.attachmentCount ?? 0} 个附件` +
-            (result.summary?.subagentCount ? `，含 ${result.summary.subagentCount} 条子智能体会话（父子层级将一并还原）` : '') +
+            `包含 ${result.summary?.conversationCount ?? result.summary?.sessionCount ?? '?'} 个独立对话（${result.summary?.eventCount ?? '?'} 条事件）、${result.summary?.attachmentCount ?? 0} 个附件` +
+            (result.summary?.subagentCount ? `，另有 ${result.summary.subagentCount} 条子智能体会话（父子层级将一并还原）` : '') +
+            (result.summary?.excludedSubagentCount ? `；已按「只导出独立对话」排除 ${result.summary.excludedSubagentCount} 条子智能体会话` : '') +
             (result.summary?.workspaceFileCount ? `、${result.summary.workspaceFileCount} 个工作区文件` : '')
           ),
           (result.summary?.skippedSessions || []).length > 0 && h('div', { className: 'dst-muted' },
@@ -320,8 +349,8 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'dst-row', style: { marginTop: 14, justifyContent: 'flex-end' } },
           onDone && h('button', { className: 'dst-btn', onClick: onDone }, '关闭'),
-          h('button', { className: 'dst-btn dst-btn-pri', disabled: busy || selected.size === 0, onClick: runExport },
-            busy ? '正在打包…' : (wholeWorkspace ? `打包整个工作区并下载 (${selected.size})` : `打包并下载 (${selected.size})`)
+          h('button', { className: 'dst-btn dst-btn-pri', disabled: busy || exportIds.length === 0, onClick: runExport },
+            busy ? '正在打包…' : (wholeWorkspace ? `打包整个工作区并下载 (${exportIds.length})` : `打包并下载 (${exportIds.length})`)
           )
         )
       );
@@ -459,6 +488,8 @@ window.__ModuleLoader__.load({
       }
 
       const isWorkspacePkg = inspectInfo?.mode === 'workspace';
+      const isAuxInfo = (s) => s && (s.origin === 'subagent' || s.origin === 'side' || (!s.origin && !!s.parentSession));
+      const primaryInspectSessions = (inspectInfo?.sessions || []).filter((s) => !isAuxInfo(s));
       return h('div', null,
         h('div', { className: 'dst-card' },
           h('div', { className: 'dst-row', style: { justifyContent: 'space-between', marginBottom: 10 } },
@@ -481,16 +512,17 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dst-tag', style: { background: 'rgba(79,140,255,.16)', color: 'var(--dsw-alias-brand-primary,#4f8cff)' } }, '工作区迁移包'),
               h('span', { className: 'dst-muted', style: { marginLeft: 8 } }, (inspectInfo.workspacePaths || []).join('、'))
             ),
-            h('div', null, `包内共 ${inspectInfo.sessions?.length || 0} 条对话、${inspectInfo.attachmentCount || 0} 个附件（${fmtBytes(inspectInfo.attachmentBytes)}）` +
+            h('div', null, `包内共 ${inspectInfo.conversationCount ?? primaryInspectSessions.length} 个独立对话、${inspectInfo.attachmentCount || 0} 个附件（${fmtBytes(inspectInfo.attachmentBytes)}）` +
               (inspectInfo.workspaceFileCount ? `、${inspectInfo.workspaceFileCount} 个工作区文件` : '') +
-              (inspectInfo.subagentCount ? `；含 ${inspectInfo.subagentCount} 条子智能体会话（将还原父子层级）` : '') +
-              (inspectInfo.detachedSubagentCount ? `；其中 ${inspectInfo.detachedSubagentCount} 条父会话不在包内，将作为独立对话导入` : '')),
+              (inspectInfo.subagentCount ? `；另含 ${inspectInfo.subagentCount} 条子智能体会话（随包还原，不单独显示）` : '') +
+              (inspectInfo.detachedSubagentCount ? `；其中 ${inspectInfo.detachedSubagentCount} 条父会话不在包内，仍保留为隐藏子智能体，不会出现在对话列表` : '')),
             h('div', { style: { marginTop: 6 } },
-              (inspectInfo.sessions || []).slice(0, 8).map((s, i) => h('div', { key: s.id || i, className: 'dst-row', style: { justifyContent: 'space-between', fontSize: 12 } },
+              primaryInspectSessions.length === 0 && h('div', { className: 'dst-muted', style: { fontSize: 12 } }, '包内只有子智能体会话，没有可独立打开的对话。'),
+              primaryInspectSessions.slice(0, 8).map((s, i) => h('div', { key: s.id || i, className: 'dst-row', style: { justifyContent: 'space-between', fontSize: 12 } },
                 h('span', null, `• ${s.title || s.id}`),
                 h('span', { className: 'dst-muted' }, `${s.eventCount || 0} 事件`)
               )),
-              (inspectInfo.sessions?.length || 0) > 8 && h('div', { className: 'dst-muted' }, `…以及另外 ${inspectInfo.sessions.length - 8} 条`)
+              primaryInspectSessions.length > 8 && h('div', { className: 'dst-muted' }, `…以及另外 ${primaryInspectSessions.length - 8} 个对话`)
             )
           )
         ),
@@ -584,13 +616,14 @@ window.__ModuleLoader__.load({
 
         error && h('div', { className: 'dst-err' }, error),
         result && h('div', { className: result.ok || (result.importedSessions || []).length ? 'dst-ok' : 'dst-err' },
-          h('div', null, `${(result.importedSessions || []).length ? '✅' : '⚠️'} ${result.mode === 'workspace' ? '工作区迁移包：' : ''}成功导入 ${(result.importedSessions || []).length} 条对话` +
+          h('div', null, `${(result.importedSessions || []).length ? '✅' : '⚠️'} ${result.mode === 'workspace' ? '工作区迁移包：' : ''}成功导入 ${result.conversationCount ?? (result.importedSessions || []).filter((s) => !s.isSubagent).length} 个独立对话` +
             (result.attachmentsImported ? `、${result.attachmentsImported} 个附件` : '') +
             (result.workspaceFilesImported ? `、${result.workspaceFilesImported} 个工作区文件` : '') +
-            (result.subagentLinkedCount ? `、${result.subagentLinkedCount} 条子智能体会话已还原到父会话` : '') +
+            (result.subagentLinkedCount ? `；另有 ${result.subagentLinkedCount} 条子智能体会话已还原到父会话` : '') +
+            (result.subagentDetachedCount ? `；${result.subagentDetachedCount} 条子智能体会话因父会话不在包内，保留为隐藏子智能体（不会出现在对话列表）` : '') +
             (targetWsInfo ? `，已并入已有工作区「${targetWsInfo.title || targetWsInfo.path}」。` : '。') +
-            `导入的对话无需重启即可点击打开。`),
-          (result.importedSessions || []).map((s) => h('div', { key: s.newId, className: 'dst-row', style: { justifyContent: 'space-between', marginTop: 6 } },
+            ((result.conversationCount ?? (result.importedSessions || []).filter((s) => !s.isSubagent).length) > 0 ? '导入的独立对话无需重启即可点击打开。' : '包内没有独立对话，只有隐藏保存的子智能体会话。')),
+          (result.importedSessions || []).filter((s) => !s.isSubagent).map((s) => h('div', { key: s.newId, className: 'dst-row', style: { justifyContent: 'space-between', marginTop: 6 } },
             h('span', null, s.title || s.newId),
             h('button', { className: 'dst-btn dst-btn-sm dst-btn-pri', onClick: () => openSession(s.newId) }, '打开对话 →')
           )),
