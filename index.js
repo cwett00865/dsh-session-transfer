@@ -2,11 +2,12 @@
 // Exposes HTTP API for the Web UI (mounted lazily when `webServer` is present) and
 // agent tools `session_export` / `session_import` (when `tools` is present).
 import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createTransferService } from './lib/service.js';
-import { formatSize } from './lib/core.js';
+import { formatSize, isInsideDir } from './lib/core.js';
 
 export const API_PREFIX = '/session-transfer/api';
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB archive cap
@@ -18,15 +19,44 @@ export function apply(ctx) {
   const tempRoot = path.join(os.tmpdir(), 'dsh-session-transfer', 'runtime');
   const downloads = new Map(); // token -> { filePath, downloadName, expiresAt }
   const uploads = new Map(); // token -> { filePath, expiresAt }
+  const inflightImports = new Set(); // uploadToken currently importing (dedupe double submits)
+
+  function isOwnTempFile(filePath) {
+    const p = path.resolve(filePath);
+    return isInsideDir(path.resolve(tempRoot), p) || isInsideDir(path.resolve(os.tmpdir(), 'dsh-session-transfer'), p);
+  }
 
   function pruneMaps() {
     const now = Date.now();
-    for (const [k, v] of downloads) if (v.expiresAt < now) downloads.delete(k);
-    for (const [k, v] of uploads) if (v.expiresAt < now) {
+    for (const [k, v] of downloads) if (v.expiresAt < now) {
+      downloads.delete(k);
+      if (isOwnTempFile(v.filePath)) fs.rm(v.filePath, { force: true }).catch(() => {});
+    }
+    for (const [k, v] of uploads) if (v.expiresAt < now && !inflightImports.has(k)) {
       uploads.delete(k);
       fs.rm(v.filePath, { force: true }).catch(() => {});
     }
   }
+
+  // Best-effort cleanup of orphaned temp archives left by past process exits/restarts (> 24h old).
+  async function cleanupStaleTempFiles() {
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    for (const dir of [path.join(tempRoot, 'uploads'), path.join(os.tmpdir(), 'dsh-session-transfer')]) {
+      let names = [];
+      try { names = await fs.readdir(dir); } catch { continue; }
+      for (const name of names) {
+        if (name.endsWith('.json') || name.startsWith('.')) continue;
+        const full = path.join(dir, name);
+        try {
+          const st = await fs.stat(full);
+          if (st.isFile() && st.mtimeMs < cutoff && !name.endsWith('.log')) await fs.rm(full, { force: true });
+        } catch {}
+      }
+    }
+  }
+  cleanupStaleTempFiles().catch(() => {});
+  const pruneTimer = setInterval(pruneMaps, 5 * 60 * 1000);
+  pruneTimer.unref?.();
 
   function admits(req) {
     try {
@@ -62,13 +92,22 @@ export function apply(ctx) {
         if (action === 'export' && req.method === 'POST') {
           const body = await readJsonBody(req);
           const workspacePaths = Array.isArray(body.workspacePaths) ? body.workspacePaths : (body.workspacePath ? [body.workspacePath] : []);
-          const result = await service.exportPackage({
-            sessionIds: Array.isArray(body.sessionIds) ? body.sessionIds : (body.sessionId ? [body.sessionId] : []),
-            workspacePaths,
-            includeAttachments: body.includeAttachments !== false,
-            includeWorkspaceFiles: body.includeWorkspaceFiles === undefined ? workspacePaths.length > 0 : Boolean(body.includeWorkspaceFiles),
-            includeSubagents: body.includeSubagents !== false,
-          });
+          const ctrl = new AbortController();
+          const onClose = () => { if (!res.writableEnded) ctrl.abort(); };
+          res.on('close', onClose);
+          let result;
+          try {
+            result = await service.exportPackage({
+              sessionIds: Array.isArray(body.sessionIds) ? body.sessionIds : (body.sessionId ? [body.sessionId] : []),
+              workspacePaths,
+              includeAttachments: body.includeAttachments !== false,
+              includeWorkspaceFiles: body.includeWorkspaceFiles === undefined ? workspacePaths.length > 0 : Boolean(body.includeWorkspaceFiles),
+              includeSubagents: body.includeSubagents !== false,
+              signal: ctrl.signal,
+            });
+          } finally {
+            res.off('close', onClose);
+          }
           pruneMaps();
           const token = crypto.randomUUID();
           downloads.set(token, { filePath: result.filePath, downloadName: result.downloadName, expiresAt: Date.now() + 30 * 60 * 1000 });
@@ -82,14 +121,29 @@ export function apply(ctx) {
         }
 
         if (action === 'inspect' && req.method === 'POST') {
-          const buf = await readBinaryBody(req, MAX_UPLOAD_BYTES);
-          const info = service.inspectPackage(buf);
+          const declared = Number(req.headers?.['content-length'] || 0);
+          if (declared && declared > MAX_UPLOAD_BYTES) throw new Error(`迁移包过大（超过 ${formatSize(MAX_UPLOAD_BYTES)}）`);
           const dir = path.join(tempRoot, 'uploads');
           await fs.mkdir(dir, { recursive: true });
           pruneMaps();
           const token = crypto.randomUUID();
           const filePath = path.join(dir, `${token}.zip`);
-          await fs.writeFile(filePath, buf);
+          const handle = await fs.open(filePath, 'w');
+          let total = 0;
+          try {
+            for await (const chunk of req) {
+              total += chunk.length;
+              if (total > MAX_UPLOAD_BYTES) throw new Error(`迁移包过大（超过 ${formatSize(MAX_UPLOAD_BYTES)}）`);
+              await handle.write(chunk);
+            }
+          } catch (err) {
+            await handle.close().catch(() => {});
+            await fs.rm(filePath, { force: true }).catch(() => {});
+            throw err;
+          }
+          await handle.close();
+          if (!total) { await fs.rm(filePath, { force: true }).catch(() => {}); throw new Error('上传的迁移包为空'); }
+          const info = service.inspectPackageFile(filePath);
           uploads.set(token, { filePath, expiresAt: Date.now() + 60 * 60 * 1000 });
           return writeJson(res, 200, { ok: true, value: { uploadToken: token, info } });
         }
@@ -98,40 +152,70 @@ export function apply(ctx) {
           const body = await readJsonBody(req);
           const uploadToken = String(body.uploadToken || '');
           const staged = uploads.get(uploadToken);
-          if (!staged || !path.resolve(staged.filePath).startsWith(path.resolve(path.join(tempRoot, 'uploads')))) {
+          if (!staged || !isOwnTempFile(staged.filePath)) {
             return writeJson(res, 400, { ok: false, error: '上传的迁移包已失效，请重新选择文件上传' });
           }
-          const zipBuffer = await fs.readFile(staged.filePath);
-          uploads.delete(uploadToken);
-          fs.rm(staged.filePath, { force: true }).catch(() => {});
-          const result = await service.importPackage(zipBuffer, {
-            targetPath: body.targetPath,
-            includeAttachments: body.includeAttachments !== false,
-            includeWorkspaceFiles: body.includeWorkspaceFiles !== false,
-            conflictPolicy: body.conflictPolicy || 'rename',
-            workspaceTargets: body.workspaceTargets && typeof body.workspaceTargets === 'object' ? body.workspaceTargets : undefined,
-          });
-          return writeJson(res, 200, { ok: result.ok, value: result, error: result.ok ? undefined : firstFailureText(result) });
+          if (staged.expiresAt < Date.now()) {
+            uploads.delete(uploadToken);
+            fs.rm(staged.filePath, { force: true }).catch(() => {});
+            return writeJson(res, 400, { ok: false, error: '上传的迁移包已过期（有效期 60 分钟），请重新选择文件上传' });
+          }
+          if (inflightImports.has(uploadToken)) {
+            return writeJson(res, 200, { ok: false, error: '该迁移包正在导入中，请勿重复提交' });
+          }
+          inflightImports.add(uploadToken);
+          const ctrl = new AbortController();
+          const onClose = () => { if (!res.writableEnded) ctrl.abort(); };
+          res.on('close', onClose);
+          try {
+            const result = await service.importPackageFile(staged.filePath, {
+              targetPath: body.targetPath,
+              includeAttachments: body.includeAttachments !== false,
+              includeWorkspaceFiles: body.includeWorkspaceFiles !== false,
+              conflictPolicy: body.conflictPolicy || 'rename',
+              workspaceTargets: body.workspaceTargets && typeof body.workspaceTargets === 'object' ? body.workspaceTargets : undefined,
+              signal: ctrl.signal,
+            });
+            // Consume the staged upload only when at least one session was imported or the
+            // import started and was interrupted. A clean 0-session failure keeps the upload
+            // so the user can fix targetPath / options and retry without re-uploading.
+            const keepForRetry = result.importedSessions.length === 0 && !result.aborted;
+            if (!keepForRetry) {
+              uploads.delete(uploadToken);
+              fs.rm(staged.filePath, { force: true }).catch(() => {});
+            } else {
+              staged.expiresAt = Date.now() + 60 * 60 * 1000;
+            }
+            const errText = result.ok ? undefined : (keepForRetry
+              ? `${firstFailureText(result)}（可修改目标目录或选项后直接重试，无需重新上传）`
+              : firstFailureText(result));
+            return writeJson(res, 200, { ok: result.ok, value: result, error: errText });
+          } finally {
+            inflightImports.delete(uploadToken);
+            res.off('close', onClose);
+          }
         }
 
-        if (action === 'download' && req.method === 'GET') {
+        if (action === 'download' && (req.method === 'GET' || req.method === 'HEAD')) {
           const token = url.searchParams.get('token') || '';
           const item = downloads.get(token);
           if (!item || item.expiresAt < Date.now()) return writeJson(res, 404, { ok: false, error: '下载链接已过期，请重新导出' });
-          // Ensure the file still lives inside our plugin temp root before serving.
-          if (!path.resolve(item.filePath).startsWith(path.resolve(tempRoot)) && !path.resolve(item.filePath).startsWith(path.resolve(os.tmpdir(), 'dsh-session-transfer'))) {
-            return writeJson(res, 403, { ok: false, error: '非法文件位置' });
-          }
-          const data = await fs.readFile(item.filePath);
+          if (!isOwnTempFile(item.filePath)) return writeJson(res, 403, { ok: false, error: '非法文件位置' });
+          let st;
+          try { st = await fs.stat(item.filePath); } catch { return writeJson(res, 404, { ok: false, error: '下载文件已不存在，请重新导出' }); }
           const asciiName = item.downloadName.replace(/[^\x20-\x7e]/g, '_');
           res.writeHead(200, {
             'Content-Type': 'application/zip',
-            'Content-Length': String(data.length),
+            'Content-Length': String(st.size),
             'Content-Disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(item.downloadName)}`,
             'Cache-Control': 'no-store',
           });
-          downloads.delete(token);
-          res.end(data, () => { fs.rm(item.filePath, { force: true }).catch(() => {}); });
+          if (req.method === 'HEAD') { res.end(); return; }
+          // Stream from disk instead of readFile into memory; keep token valid until TTL
+          // so re-downloading or browser resume does not 404. Expiry cleanup removes the file.
+          const stream = createReadStream(item.filePath);
+          stream.on('error', () => { try { res.destroy(); } catch {} });
+          stream.pipe(res);
           return;
         }
 
@@ -172,7 +256,9 @@ export function apply(ctx) {
   }
 
   ctx.effect(() => () => {
+    clearInterval(pruneTimer);
     for (const [, v] of uploads) fs.rm(v.filePath, { force: true }).catch(() => {});
+    for (const [, v] of downloads) if (isOwnTempFile(v.filePath)) fs.rm(v.filePath, { force: true }).catch(() => {});
     uploads.clear();
     downloads.clear();
   }, 'dsh-session-transfer: temp cleanup');
@@ -278,13 +364,12 @@ function registerModelTools(toolCtx, service, rootCtx) {
         let targetPath = args?.target_path ? path.resolve(String(args.target_path)) : '';
         if (!targetPath) {
           const baseCwd = exec?.agent?.session?.header?.cwd || process.cwd();
-          const manifest = service.inspectPackage(await fs.readFile(filePath));
-          const firstTitle = (manifest.sessions[0]?.title || 'imported').slice(0, 30);
+          const info = service.inspectPackageFile(filePath);
+          const firstTitle = (info.sessions[0]?.title || 'imported').slice(0, 30);
           const stem = firstTitle.replace(/[\\/:*?"<>|]/g, '_');
           targetPath = path.join(baseCwd, `${stem}-导入`);
         }
-        const zipBuffer = await fs.readFile(filePath);
-        const result = await service.importPackage(zipBuffer, {
+        const result = await service.importPackageFile(filePath, {
           targetPath,
           includeAttachments: args?.include_attachments !== false,
           includeWorkspaceFiles: args?.include_workspace_files !== false,
@@ -293,14 +378,33 @@ function registerModelTools(toolCtx, service, rootCtx) {
         });
         const sessions = rootCtx.get?.('sessions');
         if (sessions && typeof sessions.refresh === 'function') await sessions.refresh().catch(() => {});
-        return {
-          text: JSON.stringify({
-            ...result,
-            hint: result.importedSessions.length
-              ? '导入完成，已在左侧边栏对应工作区下生成新对话（可刷新列表查看），直接点开即可继续对话。'
-              : '没有对话被成功导入，请查看 sessionFailures。',
-          }, null, 2),
+        const visible = (result.importedSessions || []).filter((s) => !s.isSubagent);
+        const subCount = (result.importedSessions || []).length - visible.length;
+        const convCount = result.conversationCount ?? visible.length;
+        const compact = {
+          ok: result.ok,
+          aborted: result.aborted || undefined,
+          workspacePath: result.workspacePath,
+          workspacePaths: result.workspacePaths,
+          conversationCount: convCount,
+          subagentTotalCount: subCount,
+          subagentLinkedCount: result.subagentLinkedCount,
+          subagentDetachedCount: result.subagentDetachedCount,
+          importedConversations: visible.slice(0, 50).map((s) => ({ title: s.title, newId: s.newId, oldId: s.oldId, cwd: s.cwd, eventCount: s.eventCount })),
+          moreConversations: Math.max(0, visible.length - 50),
+          sessionFailureCount: (result.sessionFailures || []).length,
+          sessionFailures: (result.sessionFailures || []).slice(0, 20),
+          attachmentsImported: result.attachmentsImported,
+          attachmentFailureCount: result.attachmentFailureCount,
+          attachmentPlaceholders: result.attachmentPlaceholders,
+          workspaceFilesImported: result.workspaceFilesImported,
+          workspaceFilesSkipped: result.workspaceFilesSkipped,
+          warnings: result.warnings,
+          hint: convCount > 0
+            ? `导入完成，已在左侧边栏对应工作区下生成 ${convCount} 个独立新对话（可刷新列表查看），点开即可继续对话。${subCount ? `另有 ${subCount} 条隐藏子智能体会话已随包还原，不会出现在对话列表。` : ''}`
+            : (subCount ? `包内 ${subCount} 条子智能体会话已作为隐藏子智能体保存（父会话不在包内），没有可独立打开的新对话。` : '没有对话被成功导入，请查看 sessionFailures。'),
         };
+        return { text: JSON.stringify(compact, null, 2) };
       } catch (err) {
         return { text: JSON.stringify({ ok: false, error: String(err?.message || err) }) };
       }

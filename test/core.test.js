@@ -68,10 +68,10 @@ test('normalizeEventSeqs remaps non-contiguous seq and surface references', () =
   assert.deepEqual(out[1].sourceEventSeqs, [0]);
 });
 
-test('isExcludedDirName excludes vcs/dependencies and .git*', () => {
+test('isExcludedDirName excludes vcs/dependencies .git but not .github', () => {
   assert.equal(isExcludedDirName('node_modules'), true);
   assert.equal(isExcludedDirName('.git'), true);
-  assert.equal(isExcludedDirName('.github'), true); // starts with .git — documented behavior
+  assert.equal(isExcludedDirName('.github'), false); // CI workflows must be preserved
   assert.equal(isExcludedDirName('src'), false);
   assert.ok(safeFileStem('a/b:c*?').length > 0);
 });

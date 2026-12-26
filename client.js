@@ -46,10 +46,12 @@ window.__ModuleLoader__.load({
 .dst-menu-item:hover{background:rgba(128,128,128,.12);}
 `;
 
-    async function apiJson(action, body, timeoutMs = 120000) {
+    async function apiJson(action, body, timeoutMs) {
       const isBin = body instanceof ArrayBuffer || ArrayBuffer.isView(body) || body instanceof Blob;
+      // Export/import of large workspaces routinely exceeds 2 minutes; allow 30 min for them.
+      const budget = timeoutMs !== undefined ? timeoutMs : (action === 'export' || action === 'import' ? 30 * 60 * 1000 : 120000);
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = ctrl && timeoutMs ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      const timer = ctrl && budget ? setTimeout(() => ctrl.abort(), budget) : null;
       let res;
       try {
         res = await fetch(`${API}/${action}`, {
@@ -60,7 +62,9 @@ window.__ModuleLoader__.load({
           ...(ctrl ? { signal: ctrl.signal } : {}),
         });
       } catch (e) {
-        if (ctrl && ctrl.signal.aborted) throw new Error('请求超时，请点「刷新列表」重试（若多次超时请重启一次 DSH）');
+        if (ctrl && ctrl.signal.aborted) throw new Error((action === 'export' || action === 'import')
+          ? '等待时间较长已中止本次请求（后端任务可能仍在后台完成中），请勿立即重复点击；可稍后刷新侧边栏查看结果'
+          : '请求超时，请点「刷新列表」重试（若多次超时请重启一次 DSH）');
         throw e;
       } finally {
         if (timer) clearTimeout(timer);
@@ -155,6 +159,7 @@ window.__ModuleLoader__.load({
 
       const filteredIds = visible.map((s) => s.id);
       const allChecked = filteredIds.length > 0 && filteredIds.every((id) => selected.has(id));
+      const someFilteredChecked = filteredIds.some((id) => selected.has(id));
       // "只导出独立对话" also filters the outgoing selection, so hidden subagents can never slip in.
       const exportIds = primaryOnly
         ? [...selected].filter((id) => { const s = sessionById.get(id); return !s || !isSub(s); })
@@ -167,7 +172,7 @@ window.__ModuleLoader__.load({
         if (!w) { setWorkspacePath(''); return; }
         setWorkspacePath(w.path);
         setSelected(new Set(w.sessionIds || []));
-        setQuery(w.path);
+        setQuery('');
         setShowSubagents(!primaryOnly);
         setIncludeWorkspaceFiles(true);
         setResult(null); setError('');
@@ -261,8 +266,9 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'dst-list', style: { marginTop: 10, maxHeight: compact ? 260 : 340 } },
             h('div', { className: 'dst-item', style: { position: 'sticky', top: 0, background: 'var(--dsw-alias-bg-layer-2, rgba(128,128,128,.12))', alignItems: 'center' } },
-              h('input', { type: 'checkbox', className: 'dst-check', checked: allChecked, onChange: toggleAll }),
-              h('span', { className: 'dst-muted' }, allChecked ? `取消全选（已选 ${selected.size} 项）` : `全选当前筛选（共 ${filteredIds.length} 条，已选 ${selected.size}）`)
+              h('input', { type: 'checkbox', className: 'dst-check', checked: allChecked, ref: (el) => { if (el) el.indeterminate = !allChecked && someFilteredChecked; }, onChange: toggleAll }),
+              h('span', { className: 'dst-muted dst-grow' }, allChecked ? `取消全选（已选 ${exportIds.length} 项对话）` : `全选当前筛选（共 ${filteredIds.length} 条，已选 ${exportIds.length} 项对话）`),
+              exportIds.length > 0 && h('button', { type: 'button', className: 'dst-btn dst-btn-sm', onClick: (e) => { e.preventDefault(); e.stopPropagation(); setSelected(new Set()); } }, '清空勾选')
             ),
             visible.length === 0 && h('div', { className: 'dst-muted', style: { padding: 18, textAlign: 'center' } }, loading ? '正在加载…' : '没有匹配的会话'),
             visible.map((s) => h('label', { key: s.id, className: 'dst-item', title: s.id },
@@ -345,7 +351,10 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dst-muted', style: { marginTop: 4 } },
             result.summary?.mode === 'workspace'
               ? '把下载得到的 .zip 发给另一台电脑，在「对话迁移 → 导入迁移包」里选择即可恢复整个工作区；对方会看到「恢复整个工作区」的提示。'
-              : '把下载得到的 .zip 发给另一台电脑，在「对话迁移 → 导入」里选择即可恢复。')
+              : '把下载得到的 .zip 发给另一台电脑，在「对话迁移 → 导入」里选择即可恢复。'),
+          result.downloadUrl && h('div', { style: { marginTop: 6 } },
+            h('a', { href: result.downloadUrl, download: result.downloadName || 'dsh-session-export.zip', style: { color: 'inherit', textDecoration: 'underline' } }, '若浏览器未自动开始下载，点此手动下载 →')
+          )
         ),
         h('div', { className: 'dst-row', style: { marginTop: 14, justifyContent: 'flex-end' } },
           onDone && h('button', { className: 'dst-btn', onClick: onDone }, '关闭'),
